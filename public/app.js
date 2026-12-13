@@ -46,6 +46,8 @@
     countdownTimer: null,
     countdownEnd: 0,
     lastSettlementShown: null,
+    unreadChat: 0, // 未读聊天计数（移动端抽屉收起或未激活聊天标签时累加）
+    drawerOpen: false, // 移动端侧栏抽屉展开状态
   };
 
   // ================= WS =================
@@ -122,6 +124,10 @@
           state._lastTurn = null;
           state._selfHosted = null;
           state._hostedRequestAt = 0;
+          state.unreadChat = 0;
+          closeDrawer();
+          updateUnreadChatBadges();
+          hideModal('pref-modal');
           hideConnMask();
           resetVoiceBaseline();
           voiceDisable();
@@ -246,7 +252,15 @@
         renderChat(state.room && state.room.chat);
         {
           const cm = (msg.chat && msg.chat.length) ? msg.chat[msg.chat.length - 1] : null;
-          if (cm) showChatBubble(cm.from, cm.text);
+          if (cm) {
+            showChatBubble(cm.from, cm.text);
+            const chatTabActive = !!$('#tab-chat.active');
+            const panelVisible = state.drawerOpen || ((window.innerWidth || 0) >= 1024);
+            if (!(chatTabActive && panelVisible) && cm.from !== state.name) {
+              state.unreadChat += 1;
+              updateUnreadChatBadges();
+            }
+          }
         }
         break;
       case 'emoji':
@@ -384,9 +398,13 @@
     state._lastTurn = null;
     state._selfHosted = null;
     state._hostedRequestAt = 0;
+    state.unreadChat = 0;
     state.reconnectAttempts = 0;
     store.removeItem('kd.playerId');
     store.removeItem('kd.secret');
+    closeDrawer();
+    updateUnreadChatBadges();
+    hideModal('pref-modal');
     hideConnMask();
     resetVoiceBaseline();
     voiceDisable();
@@ -782,10 +800,73 @@
     bindRoomAudioBtns();
   }
 
-  // 房间头部声音按钮（语音对讲 / 音效）：房主、普通玩家、旁观者三处共用
+  // 移动端侧栏抽屉与未读聊天角标
+  function activateSideTab(tabName) {
+    if (!tabName) return;
+    $$('.tab').forEach((t) => t.classList.toggle('active', t.dataset.tab === tabName));
+    $$('.tab-content').forEach((c) => c.classList.toggle('active', c.id === 'tab-' + tabName));
+    if (tabName === 'chat') {
+      state.unreadChat = 0;
+      updateUnreadChatBadges();
+    }
+  }
+
+  function openDrawer(tabName) {
+    state.drawerOpen = true;
+    const panel = $('#side-panel');
+    const backdrop = $('#side-drawer-backdrop');
+    if (panel) panel.classList.add('drawer-open');
+    if (backdrop) backdrop.classList.remove('hidden');
+    if (tabName) {
+      activateSideTab(tabName);
+    } else if (state.unreadChat > 0) {
+      activateSideTab('chat');
+    } else if ($('#tab-chat.active')) {
+      state.unreadChat = 0;
+      updateUnreadChatBadges();
+    }
+  }
+
+  function closeDrawer() {
+    state.drawerOpen = false;
+    const panel = $('#side-panel');
+    const backdrop = $('#side-drawer-backdrop');
+    if (panel) panel.classList.remove('drawer-open');
+    if (backdrop) backdrop.classList.add('hidden');
+  }
+
+  function toggleDrawer() {
+    if (state.drawerOpen) closeDrawer();
+    else openDrawer();
+  }
+
+  function drawerBtnInnerHtml() {
+    const n = state.unreadChat;
+    const badge = n > 0 ? ` <span class="unread-dot">${n > 99 ? '99+' : n}</span>` : '';
+    return `侧栏${badge}`;
+  }
+
+  function updateUnreadChatBadges() {
+    const btn = $('#btn-drawer');
+    if (btn) btn.innerHTML = drawerBtnInnerHtml();
+    const chatTab = $('.tab[data-tab="chat"]');
+    if (chatTab) {
+      const n = state.unreadChat;
+      chatTab.innerHTML = n > 0 ? `聊天 <span class="unread-dot">${n > 99 ? '99+' : n}</span>` : '聊天';
+    }
+  }
+
+  function openPrefModal() {
+    syncPrefControls();
+    showModal('pref-modal');
+  }
+
+  // 房间头部声音/外观/抽屉按钮：房主、普通玩家、旁观者三处共用
   function roomAudioBtnsHtml() {
     return `<button class="btn small${voiceEnabled ? ' voice-on' : ''}" id="btn-voice">${voiceEnabled ? '语音开' : '语音'}</button>` +
-      `<button class="btn small${sfxOn ? ' sfx-on' : ''}" id="btn-sfx">${sfxOn ? '音效开' : '音效'}</button>`;
+      `<button class="btn small${sfxOn ? ' sfx-on' : ''}" id="btn-sfx">${sfxOn ? '音效开' : '音效'}</button>` +
+      `<button class="btn small" id="btn-pref" title="主题皮肤与操作设置">🎨 皮肤/设置</button>` +
+      `<button class="btn small btn-drawer-toggle" id="btn-drawer" title="积分 / 日志 / 聊天">${drawerBtnInnerHtml()}</button>`;
   }
 
   function bindRoomAudioBtns() {
@@ -793,6 +874,10 @@
     if (voice) voice.onclick = () => { if (voiceEnabled) voiceDisable(); else voiceEnable(); };
     const sfx = $('#btn-sfx');
     if (sfx) sfx.onclick = () => setSfxOn(!sfxOn);
+    const pref = $('#btn-pref');
+    if (pref) pref.onclick = openPrefModal;
+    const drawer = $('#btn-drawer');
+    if (drawer) drawer.onclick = toggleDrawer;
   }
 
   function renderWaitingRoom() {
@@ -800,7 +885,7 @@
     const wrap = $('#table-wrap');
     const isOwner = room.ownerId === state.playerId;
     const full = room.players.filter(Boolean).length === 4;
-    let html = '<div class="waiting-grid">';
+    let html = '<div class="waiting-stage"><div class="waiting-grid">';
     for (let s = 0; s < 4; s++) {
       const pl = room.players[s];
       if (pl) {
@@ -829,7 +914,7 @@
             ? '人员已齐，点击「开始游戏」开局；开局前可在 AI 座位上切换难度，牌局进行中不可更改。'
             : '每个空位可分别加入普通或困难人机；开局时若开启 AI 补位，剩余空位按建房时的默认难度自动补齐。')
         : '等待房主开始游戏…'
-    }</div>`;
+    }</div></div>`;
     wrap.innerHTML = html;
     if (isOwner) {
       wrap.querySelectorAll('.kick-btn').forEach((b) => {
@@ -1054,10 +1139,12 @@
         ${self && !p.hosted ? '<button class="btn-hosted">托管</button>' : ''}
       </div>
       ${self && p.hosted ? `<div class="hosted-status" aria-live="polite"><span>${hostedActionText(seat)}</span><button class="btn-cancel-hosted">取消托管</button></div>` : ''}
-      ${shangjin ? `<div class="shangjin-area" title="亮金区（${shangjin.length}/3）">${shangjin.map((t) => tileHtml(t, 'tiny', 0, false, false, undefined, false, goldTile)).join('')}</div>` : ''}
-      <div class="melds">${renderMelds(p.melds, self, goldTile)}</div>
+      <div class="pc-board-row">
+        ${shangjin ? `<div class="shangjin-area" title="亮金区（${shangjin.length}/3）">${shangjin.map((t) => tileHtml(t, 'tiny', 0, false, false, undefined, false, goldTile)).join('')}</div>` : ''}
+        <div class="melds">${renderMelds(p.melds, self, goldTile)}</div>
+        <div class="discard-area">${discards}</div>
+      </div>
       ${self ? `<div class="hand">${state.tingPick ? '<div class="ting-pick-hint">请选择要扣的牌报听（需听牌中含 ≥6 点牌，灰色不可选）</div>' : ''}<div class="hand-tiles${state.tingPick ? ' ting-pick' : ''}">${renderSelfHand(p)}</div></div>` : ''}
-      <div class="discard-area">${discards}</div>
     </div>`;
   }
 
@@ -1076,8 +1163,8 @@
     // 新摸牌标志：仅加低亮边框（样式见 .tile.new-tile），置右 + 空格占位展示见 renderSelfHand；
     // 服务端出牌后清除 newTile，自动回原位
     const isNew = game.newTile === t && p.hand.indexOf(t) === i;
-    // 选中态：普通出牌受「单击直接出牌」开关影响（开启时不选中）；报听阶段始终走选中交互，不受开关影响
-    const selected = (state.tingPick || !isTapToDiscard()) && state.selectedIndex === i;
+    // 选中态：点击选中、报听选牌或桌面端方向键选牌时生效（单击直出模式下点击不会设置 selectedIndex）
+    const selected = state.selectedIndex === i;
     return tileHtml(t, '', ting, canDiscard, isNew, i, selected, game.goldTile);
   }
 
@@ -1271,11 +1358,94 @@
     bindTileClicks();
   }
 
+  let suppressTileClickUntil = 0;
+  let swipeTrack = null;
+
+  // 提交出牌或报听扣牌（供二次确认点击、单击直出、触屏上滑手势、桌面键盘回车/空格共用）
+  function commitTileAction(tile) {
+    const game = state.game;
+    if (!game || !game.isDrawTurn) return false;
+    if (!state.prompt || state.prompt.type !== 'draw') return false;
+    if (state.tingPick) {
+      const h = game.tingHints && game.tingHints[tile];
+      if (h === undefined || h === null) {
+        toast('打出这张后听口不含 ≥6 点牌，不能报听', true);
+        return false;
+      }
+      clearTileSelection();
+      send({ type: 'ting', tile });
+      return true;
+    }
+    clearTileSelection();
+    send({ type: 'play_tile', tile });
+    return true;
+  }
+
+  function clearSwipeTransform(idx) {
+    if (idx == null) return;
+    const el = document.querySelector(`#table-wrap .hand-tiles .tile.discardable[data-idx="${idx}"]`);
+    if (el) el.style.transform = '';
+  }
+
+  // 移动端触屏 / 指针向上划牌直接打出（或确认报听）：静态委托到 #table-wrap，防整桌重绘丢手势
+  function bindTileSwipe(wrap) {
+    if (!wrap || wrap.dataset.swipeBound === '1') return;
+    wrap.dataset.swipeBound = '1';
+    wrap.addEventListener('pointerdown', (e) => {
+      if (e.button != null && e.button !== 0) return;
+      const tileEl = e.target.closest('.hand-tiles .tile.discardable');
+      if (!tileEl) return;
+      const game = state.game;
+      if (!game || !game.isDrawTurn || !state.prompt || state.prompt.type !== 'draw') return;
+      swipeTrack = {
+        pointerId: e.pointerId != null ? e.pointerId : 0,
+        startX: e.clientX || 0,
+        startY: e.clientY || 0,
+        tile: tileEl.dataset.tile,
+        idx: Number(tileEl.dataset.idx),
+      };
+    });
+    wrap.addEventListener('pointermove', (e) => {
+      if (!swipeTrack) return;
+      const pid = e.pointerId != null ? e.pointerId : 0;
+      if (pid !== swipeTrack.pointerId) return;
+      const dx = (e.clientX || 0) - swipeTrack.startX;
+      const dy = (e.clientY || 0) - swipeTrack.startY;
+      const el = wrap.querySelector(`.hand-tiles .tile.discardable[data-idx="${swipeTrack.idx}"]`);
+      if (!el) return;
+      if (dy < -6 && Math.abs(dy) > Math.abs(dx)) {
+        const lift = Math.max(-36, dy);
+        el.style.transform = `translateY(${lift}px)`;
+      } else {
+        el.style.transform = '';
+      }
+    });
+    const onEnd = (e, canceled) => {
+      if (!swipeTrack) return;
+      const pid = e.pointerId != null ? e.pointerId : 0;
+      if (pid !== swipeTrack.pointerId) return;
+      const tr = swipeTrack;
+      swipeTrack = null;
+      clearSwipeTransform(tr.idx);
+      if (canceled) return;
+      const dx = (e.clientX || 0) - tr.startX;
+      const dy = (e.clientY || 0) - tr.startY;
+      if (dy <= -28 && Math.abs(dy) > Math.abs(dx) * 1.15) {
+        suppressTileClickUntil = Date.now() + 320;
+        commitTileAction(tr.tile);
+      }
+    };
+    window.addEventListener('pointerup', (e) => onEnd(e, false));
+    window.addEventListener('pointercancel', (e) => onEnd(e, true));
+  }
+
   function bindTileClicks() {
     const wrap = $('#table-wrap');
+    bindTileSwipe(wrap);
     const tiles = wrap.querySelectorAll('.hand-tiles .tile.discardable');
     tiles.forEach((el) => {
       el.onclick = () => {
+        if (Date.now() < suppressTileClickUntil) return;
         const tile = el.dataset.tile;
         const idx = Number(el.dataset.idx);
         const game = state.game;
@@ -1290,29 +1460,22 @@
             return;
           }
           if (state.selectedIndex === idx) {
-            clearTileSelection();
-            send({ type: 'ting', tile });
+            commitTileAction(tile);
           } else {
             state.selectedIndex = idx;
             renderSelfHandAndHighlight();
           }
           return;
         }
-        // 已报听：摸牌即打，不进入选中交互（与报听阶段语义一致，不受开关影响）
+        // 已报听或开启单击直接出牌：一次点击直接打出
         const me = game.players && game.players[game.yourSeat];
-        if (me && me.ting) {
-          send({ type: 'play_tile', tile });
-          return;
-        }
-        // 单击直接出牌开关：一次点击直接打出（给熟手提速）
-        if (isTapToDiscard()) {
-          send({ type: 'play_tile', tile });
+        if ((me && me.ting) || isTapToDiscard()) {
+          commitTileAction(tile);
           return;
         }
         // 默认选中交互：首次点击选中，再次点击同一张出牌，点击其他张切换选中
         if (state.selectedIndex === idx) {
-          clearTileSelection();
-          send({ type: 'play_tile', tile });
+          commitTileAction(tile);
         } else {
           state.selectedIndex = idx;
           renderSelfHandAndHighlight();
@@ -2615,9 +2778,16 @@
     return zh.find((v) => re.test(v.name || '')) || zh[0];
   }
 
+  function syncVoiceSegs() {
+    $$('#seg-voice .seg-item, #seg-voice-modal .seg-item').forEach((b) => {
+      b.classList.toggle('active', b.dataset.value === voiceState.mode);
+    });
+  }
+
   function setVoiceMode(mode) {
     voiceState.mode = (mode === 'male' || mode === 'female' || mode === 'mute') ? mode : 'mute';
     store.setItem(VOICE_KEY, voiceState.mode);
+    syncVoiceSegs();
     // 切换后立即刷新目标语音缓存，下次播报即用新声音
     voiceState.femaleVoice = pickVoice('female');
     voiceState.maleVoice = pickVoice('male');
@@ -2690,18 +2860,44 @@
     if (window.fetch) {
       fetch('/api/tts/warmup').catch(() => { /* 预热失败静默，播报时按需合成 */ });
     }
-    // 大厅声音选择控件（进大厅前选择，默认无声）
-    const seg = $('#seg-voice');
-    if (seg) {
-      seg.querySelectorAll('.seg-item').forEach((b) => {
-        b.classList.toggle('active', b.dataset.value === voiceState.mode);
-        b.onclick = () => {
-          seg.querySelectorAll('.seg-item').forEach((x) => x.classList.remove('active'));
-          b.classList.add('active');
-          setVoiceMode(b.dataset.value);
-        };
-      });
-    }
+    // 大厅与牌桌偏好弹窗双向同步的声音选择控件（默认无声）
+    syncVoiceSegs();
+    $$('#seg-voice .seg-item, #seg-voice-modal .seg-item').forEach((b) => {
+      b.onclick = () => setVoiceMode(b.dataset.value);
+    });
+  }
+
+  // ===== 多皮肤主题系统 =====
+  const SKIN_KEY = 'kd.skin';
+  const SKIN_META = {
+    jade: { themeColor: '#0b5d3e' },
+    palace: { themeColor: '#6e1610' },
+    ink: { themeColor: '#ded9cc' },
+    obsidian: { themeColor: '#151821' },
+  };
+  function readSkin() {
+    const s = store.getItem(SKIN_KEY);
+    return SKIN_META[s] ? s : 'jade';
+  }
+  function applySkinDom(skin) {
+    const target = SKIN_META[skin] ? skin : 'jade';
+    document.documentElement.setAttribute('data-skin', target);
+    const meta = $('#meta-theme-color');
+    if (meta) meta.setAttribute('content', SKIN_META[target].themeColor);
+    $$('#seg-skin [data-skin-id], #modal-skin-picker [data-skin-id]').forEach((el) => {
+      el.classList.toggle('active', el.dataset.skinId === target);
+    });
+  }
+  function setSkin(skin) {
+    const target = SKIN_META[skin] ? skin : 'jade';
+    store.setItem(SKIN_KEY, target);
+    applySkinDom(target);
+  }
+  function initSkin() {
+    applySkinDom(readSkin());
+    $$('#seg-skin [data-skin-id], #modal-skin-picker [data-skin-id]').forEach((btn) => {
+      btn.onclick = () => setSkin(btn.dataset.skinId);
+    });
   }
 
   // ===== 手牌点击设置 =====
@@ -2711,18 +2907,28 @@
     const el = $('#opt-tap-discard');
     return !!(el && el.checked);
   }
+  function setTapToDiscard(checked) {
+    const on = !!checked;
+    store.setItem(TAP_KEY, on ? '1' : '0');
+    const lobbyEl = $('#opt-tap-discard');
+    const modalEl = $('#opt-tap-discard-modal');
+    if (lobbyEl) lobbyEl.checked = on;
+    if (modalEl) modalEl.checked = on;
+    if (on) clearTileSelection();
+    if (state.room && state.room.state === 'playing' && state.game) renderTable();
+  }
   function initTapToDiscard() {
-    const el = $('#opt-tap-discard');
-    if (!el) return;
-    el.checked = store.getItem(TAP_KEY) === '1';
-    el.addEventListener('change', () => {
-      store.setItem(TAP_KEY, el.checked ? '1' : '0');
-      if (el.checked) {
-        // 开启直接出牌：移除已有选中态并重绘
-        clearTileSelection();
-        if (state.room && state.room.state === 'playing' && state.game) renderTable();
-      }
-    });
+    const on = store.getItem(TAP_KEY) === '1';
+    const lobbyEl = $('#opt-tap-discard');
+    const modalEl = $('#opt-tap-discard-modal');
+    if (lobbyEl) {
+      lobbyEl.checked = on;
+      lobbyEl.addEventListener('change', () => setTapToDiscard(lobbyEl.checked));
+    }
+    if (modalEl) {
+      modalEl.checked = on;
+      modalEl.addEventListener('change', () => setTapToDiscard(modalEl.checked));
+    }
   }
 
   function resetVoiceBaseline() {
@@ -2876,12 +3082,124 @@
   }
   function updateSfxBtn() {
     const btn = $('#btn-sfx');
-    if (btn) btn.classList.toggle('sfx-on', sfxOn);
+    if (btn) {
+      btn.classList.toggle('sfx-on', sfxOn);
+      btn.textContent = sfxOn ? '音效开' : '音效';
+    }
+    const modalChk = $('#opt-sfx-modal');
+    if (modalChk) modalChk.checked = sfxOn;
   }
   function initSfx() {
     updateSfxBtn();
     const btn = $('#btn-sfx');
     if (btn) btn.onclick = () => setSfxOn(!sfxOn);
+    const modalChk = $('#opt-sfx-modal');
+    if (modalChk) {
+      modalChk.checked = sfxOn;
+      modalChk.addEventListener('change', () => setSfxOn(modalChk.checked));
+    }
+  }
+
+  function syncPrefControls() {
+    applySkinDom(readSkin());
+    syncVoiceSegs();
+    updateSfxBtn();
+    const tapOn = isTapToDiscard();
+    const modalTap = $('#opt-tap-discard-modal');
+    if (modalTap) modalTap.checked = tapOn;
+  }
+
+  // ================= 桌面端键盘快捷键 =================
+  const DISMISSIBLE_MODALS = [
+    'pref-modal', 'replay-modal', 'create-modal', 'history-modal',
+    'leaderboard-modal', 'friends-modal', 'invite-modal', 'account-modal', 'auth-modal',
+  ];
+
+  function bindKeyboardShortcuts() {
+    window.addEventListener('keydown', (e) => {
+      if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
+      const target = e.target;
+      const tag = (target && target.tagName) || '';
+      const isInput = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || !!(target && target.isContentEditable);
+
+      if (e.key === 'Escape') {
+        const gangMenu = document.querySelector('.gang-menu');
+        if (gangMenu && gangMenu.parentNode) {
+          gangMenu.parentNode.removeChild(gangMenu);
+          e.preventDefault();
+          return;
+        }
+        for (const id of DISMISSIBLE_MODALS) {
+          const m = $('#' + id);
+          if (m && !m.classList.contains('hidden')) {
+            if (id === 'replay-modal') replayStop();
+            hideModal(id);
+            e.preventDefault();
+            return;
+          }
+        }
+        const settle = $('#settle-modal');
+        const settleClose = $('#settle-close');
+        if (settle && !settle.classList.contains('hidden') && settleClose && !settleClose.classList.contains('hidden')) {
+          hideModal('settle-modal');
+          e.preventDefault();
+          return;
+        }
+        if (state.drawerOpen) {
+          closeDrawer();
+          e.preventDefault();
+          return;
+        }
+        if (!isInput && state.room && state.room.state === 'playing') {
+          if (state.tingPick) {
+            onAction('ting-cancel');
+            e.preventDefault();
+            return;
+          }
+          if (state.selectedIndex != null) {
+            clearTileSelection();
+            e.preventDefault();
+            return;
+          }
+        }
+        return;
+      }
+
+      if (isInput) return;
+      if (document.querySelector('.modal:not(.hidden)') || document.querySelector('.gang-menu')) return;
+      if (!state.room || state.room.state !== 'playing' || state.room.isViewer) return;
+      const game = state.game;
+      if (!game || !game.isDrawTurn || game.winners) return;
+      if (!state.prompt || state.prompt.type !== 'draw') return;
+
+      if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+        const domTiles = Array.from(document.querySelectorAll('#table-wrap .hand-tiles .tile.discardable'));
+        if (!domTiles.length) return;
+        const curPos = domTiles.findIndex((el) => Number(el.dataset.idx) === state.selectedIndex);
+        let nextPos;
+        if (e.key === 'ArrowRight') {
+          nextPos = curPos < 0 ? 0 : (curPos + 1) % domTiles.length;
+        } else {
+          nextPos = curPos < 0 ? domTiles.length - 1 : (curPos - 1 + domTiles.length) % domTiles.length;
+        }
+        state.selectedIndex = Number(domTiles[nextPos].dataset.idx);
+        renderSelfHandAndHighlight();
+        e.preventDefault();
+        return;
+      }
+
+      if (e.key === 'Enter' || e.key === ' ') {
+        if (tag === 'BUTTON' || tag === 'A') return;
+        if (state.selectedIndex == null) return;
+        const p = game.players && game.players[game.yourSeat];
+        const tile = p && p.hand && p.hand[state.selectedIndex];
+        if (!tile) return;
+        const selEl = document.querySelector(`#table-wrap .hand-tiles .tile.discardable[data-idx="${state.selectedIndex}"]`);
+        if (!selEl) return;
+        commitTileAction(tile);
+        e.preventDefault();
+      }
+    });
   }
 
   // ================= 事件绑定 =================
@@ -2957,6 +3275,20 @@
     renderAuthBar();
     $('#create-room-btn').onclick = () => { applyScoreModelPanel(); showModal('create-modal'); };
 
+    const prefClose = $('#pref-close');
+    if (prefClose) prefClose.onclick = () => hideModal('pref-modal');
+    const prefModal = $('#pref-modal');
+    if (prefModal) {
+      prefModal.addEventListener('click', (e) => {
+        if (e.target === prefModal) hideModal('pref-modal');
+      });
+    }
+    const drawerClose = $('#drawer-close-btn');
+    if (drawerClose) drawerClose.onclick = closeDrawer;
+    const drawerBackdrop = $('#side-drawer-backdrop');
+    if (drawerBackdrop) drawerBackdrop.onclick = closeDrawer;
+    bindKeyboardShortcuts();
+
     document.addEventListener('click', (e) => {
       const joinBtn = e.target.closest('[data-join]');
       if (joinBtn && !joinBtn.disabled) {
@@ -2968,8 +3300,7 @@
       }
       const tab = e.target.closest('.tab');
       if (tab) {
-        $$('.tab').forEach((t) => t.classList.toggle('active', t === tab));
-        $$('.tab-content').forEach((c) => c.classList.toggle('active', c.id === 'tab-' + tab.dataset.tab));
+        activateSideTab(tab.dataset.tab);
       }
     });
   }
@@ -2993,17 +3324,15 @@
   // 用真实可视视口高度（visualViewport / innerHeight）重算 room-body 高度；
   // Android 浏览器（Chrome/微信等）横屏时底部工具栏悬浮覆盖页面，需额外预留空间
   function fitViewportHeight() {
+    const roomView = $('#room-view');
     const body = $('.room-body');
-    if (!body) return;
-    const header = $('.room-header');
+    if (!body || !roomView || roomView.classList.contains('hidden')) return;
     const vh = (window.visualViewport && window.visualViewport.height) ||
                window.innerHeight || document.documentElement.clientHeight;
-    const hh = header ? header.offsetHeight : 52;
-    // Android 底部工具栏（含手势条）约 56px；竖屏可随滚动收起，横屏常驻，故横屏必留
-    const isAndroid = /Android/i.test(navigator.userAgent || '');
-    const isLandscape = window.matchMedia && window.matchMedia('(orientation: landscape)').matches;
-    const bottom = (isAndroid && isLandscape) ? 56 : 0;
-    body.style.height = Math.max(Math.round(vh - hh - bottom), 200) + 'px';
+    if (!vh) return;
+    const header = $('.room-header');
+    const hh = (header && header.offsetHeight) || 48;
+    body.style.height = Math.max(Math.round(vh - hh), 180) + 'px';
   }
   window.addEventListener('resize', fitViewportHeight);
   window.addEventListener('orientationchange', () => setTimeout(fitViewportHeight, 300));
@@ -3032,6 +3361,7 @@
   }
 
   function init() {
+    initSkin();
     syncNickInput();
     initCreateModal();
     initVoice();
