@@ -286,10 +286,11 @@ async function runWorker(cfg) {
       if (Number.isInteger(w.winner)) winSeats.push(w.winner);
       for (const x of g.hzWinners || []) if (x && Number.isInteger(x.winnerSeat)) winSeats.push(x.winnerSeat);
       for (const p of w.payments || []) {
-        if (Number.isInteger(p.toSeat)) winSeats.push(p.toSeat);
-        else if (Number.isInteger(p.to) && p.kind === 'hu') winSeats.push(p.to);
+        if (Number.isInteger(p.toSeat) && p.kind === 'hu') winSeats.push(p.toSeat);
+        else if (Number.isInteger(p.to) && (!p.kind || p.kind === 'hu')) winSeats.push(p.to);
       }
     }
+    const uniqWinners = [...new Set(winSeats)];
     const discarder = Number.isInteger(w.discarder) && w.discarder >= 0 && w.discarder < 4 ? w.discarder : null;
     return {
       seed,
@@ -299,7 +300,7 @@ async function runWorker(cfg) {
       pattern: assignment.map((x) => (x === 'hard' ? 'H' : 'N')).join(''), // 'NHNH' / 'HNHN' / 'NNNN' / 'HHHH'
       result: w.type || 'aborted',
       winType: w.winType || null,
-      winnerSeat: w.type === 'hu' ? (winSeats[0] === undefined ? null : winSeats[0]) : null,
+      winnerSeat: w.type === 'hu' ? (uniqWinners[0] === undefined ? null : uniqWinners[0]) : null,
       discarder,
       tilePoints: Number.isFinite(w.tilePoints) ? w.tilePoints : null,
       mult: Number.isFinite(w.mult) ? w.mult : null,
@@ -309,8 +310,8 @@ async function runWorker(cfg) {
       tingCount: (g.tingSeats || []).length,
       meldCounts: (g.melds || []).map((m) => (m ? m.length : 0)),
       nets,
-      wins: [0, 1, 2, 3].map((s) => (winSeats.includes(s) ? 1 : 0)),
-      dealIns: [0, 1, 2, 3].map((s) => (discarder !== null && discarder === s && !winSeats.includes(s) ? 1 : 0)),
+      wins: [0, 1, 2, 3].map((s) => (uniqWinners.includes(s) ? 1 : 0)),
+      dealIns: [0, 1, 2, 3].map((s) => (discarder !== null && discarder === s && !uniqWinners.includes(s) ? 1 : 0)),
       params: calibEnabled ? calibration.getParams() : null,
     };
   }

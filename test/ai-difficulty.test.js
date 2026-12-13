@@ -97,17 +97,38 @@ test('困难按点数加权选牌：普通打 b9，困难打 b5（保留 9 点�
   assert.ok(b5.weighted > b9.weighted, '弃 b5 后听 9 点，加权进张应更高');
 });
 
-test('困难精确防守：对手报听听 b8 时改打 b9；无人报听时按牌效打 b8', () => {
+test('困难公平概率防守（零透视）：对手报听时结合两面/嵌张/筋牌/壁牌避险，绝不偷看对手暗手牌', () => {
   const hand = FOUR_MELDS.concat(['b8', 'b9']);
-  // 对手 13 张：四副面子 + b8 单张 → 听 b8（8 点可点炮）
-  const opp = FOUR_MELDS.concat(['b8']);
-  const noTing = makeGame({ hands: [hand, opp], tingSeats: [] });
-  const withTing = makeGame({ hands: [hand, opp], tingSeats: [1] });
+  const oppWaitB8 = FOUR_MELDS.concat(['b8']);
+  const oppWaitW9 = FOUR_MELDS.concat(['w9']);
+  const noTing = makeGame({ hands: [hand, oppWaitB8], tingSeats: [] });
+  const withTingA = makeGame({ hands: [hand, oppWaitB8], tingSeats: [1] });
+  const withTingB = makeGame({ hands: [hand, oppWaitW9], tingSeats: [1] });
 
-  assert.equal(ai.chooseDiscard(hand, noTing, HARD, 0), 'b8', '无点炮风险时按加权进张选牌');
-  assert.equal(ai.chooseDiscard(hand, withTing, HARD, 0), 'b9', '已报听对手等 b8，必须规避');
-  assert.ok(hard.discardRisk(withTing, 0, 'b8') >= 100);
-  assert.ok(hard.discardRisk(withTing, 0, 'b9') < 100);
+  assert.equal(ai.chooseDiscard(hand, noTing, HARD, 0), 'b8', '无人报听时按加权进张选牌（留 9 点打 8 点）');
+  // 有人报听且无筋牌线索时：b8 同时受 67 两面与 79 嵌张威胁，b9 无嵌张更安全 → 改打 b9
+  assert.equal(ai.chooseDiscard(hand, withTingA, HARD, 0), 'b9', '有人报听时优先打结构更安全的边九 b9');
+  assert.ok(hard.discardRisk(withTingA, 0, 'b8') > hard.discardRisk(withTingA, 0, 'b9'));
+
+  // 零暗牌透视证明：偷偷替换对手暗手牌（由听 b8 改为听 w9），风险评分与出牌决策分毫不差
+  assert.equal(
+    hard.discardRisk(withTingA, 0, 'b8'),
+    hard.discardRisk(withTingB, 0, 'b8'),
+    '禁止透视对手暗手牌：改变对手手牌不得影响风险值'
+  );
+  assert.equal(ai.chooseDiscard(hand, withTingB, HARD, 0), 'b9');
+
+  // 筋牌推理：若报听对手牌河已打过 b5（5-8 筋牌），b8 两面威胁大幅下降，重新优于无筋 b9
+  const withSuji58 = makeGame({ hands: [hand, oppWaitB8], tingSeats: [1], discards: [[], ['b5'], [], []] });
+  assert.ok(hard.discardRisk(withSuji58, 0, 'b8') < hard.discardRisk(withSuji58, 0, 'b9'));
+  assert.equal(ai.chooseDiscard(hand, withSuji58, HARD, 0), 'b8', '读出对手 5-8 筋牌后合理打出 b8');
+
+  // 点数免疫与深巡弃和：≤5 点牌规则禁止点炮（风险=0）；自身 ≥2 向听面对报听对手高危生张时主动兜牌
+  assert.equal(hard.fairKoudianThreat(withTingA, 0, 'b5'), 0, '≤5 点牌点炮威胁恒为 0');
+  const farHand = ['w1', 'w4', 'w8', 't2', 't6', 't9', 'b3', 'b7', 'e', 's', 'x', 'n', 'z', 'f'];
+  const farGame = makeGame({ hands: [farHand, oppWaitB8], tingSeats: [1], discards: [[], ['e'], [], []] });
+  const foldPick = ai.chooseDiscard(farHand, farGame, HARD, 0);
+  assert.ok(hard.fairKoudianThreat(farGame, 0, foldPick) <= 10, `2+ 向听面对报听应优先兜打安全牌，实际打出 ${foldPick}`);
 });
 
 test('现物（对手已打过同牌）是强安全线索，但不压过明显更多的胡牌机会', () => {
@@ -148,7 +169,7 @@ test('困难策略无有效解时回退普通策略', () => {
 
 // ============ 3. 红中 / 贴金也能吃到困难难度 ============
 
-test('红中困难：枚举听口选牌，绝不打出万能牌红中', () => {
+test('红中困难：全阶段带癞子向听与进张选牌（早中期不回退、不拆两面搭子，绝不打红中）', () => {
   const hand = FOUR_MELDS.concat(['b5', rules.HONG_ZHONG]);
   const g = makeGame({ hands: [hand] });
   assert.ok(hard.chooseHongZhongDiscard(g, 0), '有听口时应给出困难解');
@@ -158,9 +179,17 @@ test('红中困难：枚举听口选牌，绝不打出万能牌红中', () => {
   assert.ok(hand.includes(picked));
   const normalPicked = srv._chooseHongZhongDiscard(g, NORMAL, 0);
   assert.ok(hand.includes(normalPicked));
+
+  // 早中期（2 向听，无直接听口）：含 w2-w3 优质两面搭子与孤张 t5，普通档按牌序误拆 w2，困难档不回退并保留两面打孤张
+  const earlyHz = ['w2', 'w3', 'w7', 'w7', 't5', 't8', 't9', 'b2', 'b3', 'b6', 'b6', 'b8', 'b8', 'z0'];
+  const gEarly = makeGame({ hands: [earlyHz] });
+  assert.equal(srv._chooseHongZhongDiscard(gEarly, NORMAL, 0), 'w2', '普通档按静态单张牌序拆掉 w2');
+  const hardEarlyPick = hard.chooseHongZhongDiscard(gEarly, 0);
+  assert.ok(hardEarlyPick !== null, '困难档早中期由带癞子向听内核直接接管，不再回退 null');
+  assert.equal(hardEarlyPick, 't5', '困难档保留 w2-w3 两面与 b8-b9 边张，精准打出孤张 t5');
 });
 
-test('贴金困难：金牌保留，听口按专用胡牌判定枚举', () => {
+test('贴金困难：全阶段带癞子向听选牌、七对/清一色做牌意识与公平防守', () => {
   const gold = 'b3';
   const hand = FOUR_MELDS.concat(['b5', gold]);
   const g = makeGame({ hands: [hand], goldTile: gold });
@@ -169,6 +198,23 @@ test('贴金困难：金牌保留，听口按专用胡牌判定枚举', () => {
   const picked = srv._chooseTieJinDiscard(g, HARD, 0);
   assert.notEqual(picked, gold);
   assert.ok(hand.includes(picked));
+
+  // 贴金早中期不回退：保留顺子搭子，优先打孤张字牌
+  const earlyTj = ['w2', 'w3', 'w6', 'w7', 't3', 't4', 'b5', 'b6', 'b8', 'b8', 'e', 's', 'f', gold];
+  const gTjEarly = makeGame({ hands: [earlyTj], goldTile: gold });
+  const tjPick = hard.chooseTieJinDiscard(gTjEarly, 0);
+  assert.ok(['e', 's', 'f'].includes(tjPick), `贴金早中期应优先打孤张字牌而非拆搭子，实际 ${tjPick}`);
+
+  // 扣点点大牌意识：七小对 5 对 + 废单张 w1（1 点不可胡）+ 高点单张 b9 → 必先打废单张 w1
+  const qiduiHand = ['w3', 'w3', 'w5', 'w5', 't4', 't4', 't7', 't7', 'b6', 'b6', 'w1', 'b9', 'e', 'z'];
+  const gQidui = makeGame({ hands: [qiduiHand] });
+  assert.equal(ai.chooseDiscard(qiduiHand, gQidui, HARD, 0), 'w1', '七对射程内优先淘汰永远无法胡牌的 1 点废单张');
+
+  // 扣点点清一色做牌意识：开启清一色且万字已达 11 张时，优先淘汰杂色单搭而非万字
+  const flushRoom = { settings: { allowTing: true, aiDifficulty: 'hard', enableQingYiSe: true, qingYiSeMult: 4 } };
+  const flushHand = ['w1', 'w2', 'w3', 'w4', 'w5', 'w6', 'w7', 'w7', 'w8', 'w9', 'w9', 't4', 'b8', 'e'];
+  const gFlush = makeGame({ hands: [flushHand] });
+  assert.ok(['e', 't4', 'b8'].includes(ai.chooseDiscard(flushHand, gFlush, flushRoom, 0)));
 });
 
 // ============ 4. 房间设置：校验 / 归一化 / 下发 ============

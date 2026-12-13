@@ -145,6 +145,147 @@ function improvingTiles(hand, melds) {
 /** 清空内部缓存（测试/内存控制用） */
 function clearCache() {
   cache.clear();
+  wildCache.clear();
 }
 
-module.exports = { shanten, improvingTiles, clearCache, TILE_TYPES };
+const wildCache = new Map();
+
+/**
+ * 带万能癞子的标准型 DFS：计算最多能将多少张非癞子牌合法填入 (4-m0) 组面子模板 + 1 组雀头模板，
+ * 剩余空位由 wildCount 张癞子任意补齐，得出精确向听数。
+ */
+function dfsWild(c, i, melds, taatsu, hasPair, m0, normalCount, wildCount, targetSize) {
+  while (i < 34 && c[i] === 0) i++;
+  if (i === 34) {
+    const tUsed = hasPair ? Math.min(taatsu, 5 - melds) : Math.min(taatsu, 4 - melds);
+    const usedMulti = 3 * (melds - m0) + 2 * tUsed;
+    const emptyTemplates = 5 - melds - tUsed;
+    const singles = Math.min(emptyTemplates, Math.max(0, normalCount - usedMulti));
+    const k = usedMulti + singles;
+    const wUsed = Math.min(wildCount, Math.max(0, targetSize - k));
+    return (targetSize - 1) - k - wUsed;
+  }
+
+  let best = 8;
+  const isNumber = i < HONOR_START;
+  const n = i % 9;
+
+  if (melds < 4 && c[i] >= 3) {
+    c[i] -= 3;
+    best = Math.min(best, dfsWild(c, i, melds + 1, taatsu, hasPair, m0, normalCount, wildCount, targetSize));
+    c[i] += 3;
+  }
+  if (isNumber && melds < 4 && n <= 6 && c[i + 1] > 0 && c[i + 2] > 0) {
+    c[i]--; c[i + 1]--; c[i + 2]--;
+    best = Math.min(best, dfsWild(c, i, melds + 1, taatsu, hasPair, m0, normalCount, wildCount, targetSize));
+    c[i]++; c[i + 1]++; c[i + 2]++;
+  }
+  if (melds + taatsu < 5) {
+    if (c[i] >= 2) {
+      c[i] -= 2;
+      best = Math.min(best, dfsWild(c, i, melds, taatsu + 1, true, m0, normalCount, wildCount, targetSize));
+      c[i] += 2;
+    }
+    if (isNumber && n <= 7 && c[i + 1] > 0) {
+      c[i]--; c[i + 1]--;
+      best = Math.min(best, dfsWild(c, i, melds, taatsu + 1, hasPair, m0, normalCount, wildCount, targetSize));
+      c[i]++; c[i + 1]++;
+    }
+    if (isNumber && n <= 6 && c[i + 2] > 0) {
+      c[i]--; c[i + 2]--;
+      best = Math.min(best, dfsWild(c, i, melds, taatsu + 1, hasPair, m0, normalCount, wildCount, targetSize));
+      c[i]++; c[i + 2]++;
+    }
+  }
+  c[i]--;
+  best = Math.min(best, dfsWild(c, i, melds, taatsu, hasPair, m0, normalCount, wildCount, targetSize));
+  c[i]++;
+  return best;
+}
+
+/**
+ * 带万能癞子（红中 z0 / 贴金 goldTile）的精确向听数（支持标准型 + 门清七对/龙七对/豪七 + 红中四癞天胡）。
+ * 返回值：-1 = 已和牌，0 = 听牌，1.. = 距离听牌所需有效换牌步数。
+ * @param {string[]} hand 手牌
+ * @param {object[]} [melds] 明牌区（碰/杠）
+ * @param {string|null} wildTile 万能牌编码（如 'z0' 或 goldTile）
+ * @param {object} [opts] { fourWildWin?: boolean, allowQiDui?: boolean }
+ */
+function shantenWithWild(hand, melds, wildTile, opts = {}) {
+  if (!Array.isArray(hand)) return 8;
+  if (!wildTile) return shanten(hand, melds);
+  const m0 = Array.isArray(melds) ? melds.filter((x) => x && typeof x === 'object' && x.tile).length : 0;
+  const fourWildWin = !!opts.fourWildWin;
+  const allowQiDui = opts.allowQiDui !== false;
+
+  const c = new Array(34).fill(0);
+  let wildCount = 0;
+  let normalCount = 0;
+  for (const t of hand) {
+    if (t === wildTile) {
+      wildCount++;
+    } else {
+      const idx = INDEX.get(t);
+      if (idx !== undefined) {
+        c[idx]++;
+        normalCount++;
+      }
+    }
+  }
+
+  if (fourWildWin && m0 === 0 && wildCount === 4 && hand.length === 14) return -1;
+
+  const targetSize = (4 - m0) * 3 + 2;
+  const flagKey = (fourWildWin ? 2 : 0) | (allowQiDui ? 1 : 0);
+  const key = `${flagKey}|${m0}|${hand.length}|${wildCount}|${c.join('')}`;
+  const hit = wildCache.get(key);
+  if (hit !== undefined) return hit;
+
+  let best = dfsWild(c.slice(), 0, m0, 0, false, m0, normalCount, wildCount, targetSize);
+
+  // 门清七小对 / 龙七对 / 豪华七小对（4 同张算 2 对，癞子可补任意单张或两两成对）
+  if (allowQiDui && m0 === 0) {
+    let pairUnits = 0;
+    let oddSingles = 0;
+    for (let i = 0; i < 34; i++) {
+      if (c[i] > 0) {
+        pairUnits += Math.floor(c[i] / 2);
+        oddSingles += c[i] % 2;
+      }
+    }
+    pairUnits = Math.min(7, pairUnits);
+    const kChiitoi = 2 * pairUnits + Math.min(7 - pairUnits, oddSingles);
+    const wChiitoi = Math.min(wildCount, Math.max(0, 14 - kChiitoi));
+    const shChiitoi = 13 - kChiitoi - wChiitoi;
+    best = Math.min(best, shChiitoi);
+  }
+
+  if (fourWildWin && m0 === 0 && (wildCount === 3 || wildCount === 4) && hand.length === 13) {
+    best = Math.min(best, 0);
+  }
+
+  if (wildCache.size >= CACHE_LIMIT) wildCache.clear();
+  wildCache.set(key, best);
+  return best;
+}
+
+/**
+ * 带万能癞子的有效进张：枚举 tileTypes 中摸入后可降低向听数的所有牌型。
+ */
+function improvingTilesWithWild(hand, melds, wildTile, tileTypes = TILE_TYPES, opts = {}) {
+  const base = shantenWithWild(hand, melds, wildTile, opts);
+  const out = [];
+  for (const t of tileTypes) {
+    if (shantenWithWild(hand.concat(t), melds, wildTile, opts) < base) out.push(t);
+  }
+  return out;
+}
+
+module.exports = {
+  shanten,
+  improvingTiles,
+  shantenWithWild,
+  improvingTilesWithWild,
+  clearCache,
+  TILE_TYPES,
+};

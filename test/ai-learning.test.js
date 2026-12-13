@@ -233,16 +233,27 @@ test('winWeightBoost 只放大高点数进张收益，低点废张仍为 0', () 
   assert.equal(hard.winWeight('w9'), hard.winWeight('w9', 1));
 });
 
-test('riskWeight 只缩放弱线索，精确点炮危险保持一票否决级', () => {
+test('riskWeight 只缩放弱线索，公平报听危险分不受弱线索缩放且不依赖暗牌', () => {
   const g = mkGame(['w1', 'w1'], { discards: [[], ['b9'], [], []] });
   // b9 既是现物（-6）又是幺九（-0.5），弱线索整体受 riskWeight 缩放
   assert.equal(hard.discardRisk(g, 0, 'b9', 1), -6.5);
   assert.equal(hard.discardRisk(g, 0, 'b9', 2), -13);
 
-  const opp = ['w1', 'w2', 'w3', 'w4', 'w5', 'w6', 'w7', 'w8', 'w9', 't1', 't2', 't3', 'b8'];
-  const g2 = mkGame(['w1', 'w1'], { hands: [['w1', 'w1'], opp], tingSeats: [1] });
-  assert.ok(hard.discardRisk(g2, 0, 'b8', 1) >= 100);
-  assert.ok(hard.discardRisk(g2, 0, 'b8', 2) >= 100);
+  const oppA = ['w1', 'w2', 'w3', 'w4', 'w5', 'w6', 'w7', 'w8', 'w9', 't1', 't2', 't3', 'b8'];
+  const oppB = ['w1', 'w2', 'w3', 'w4', 'w5', 'w6', 'w7', 'w8', 'w9', 't1', 't2', 't3', 't9'];
+  const g2 = mkGame(['w1', 'w1'], { hands: [['w1', 'w1'], oppA], tingSeats: [1] });
+  const g3 = mkGame(['w1', 'w1'], { hands: [['w1', 'w1'], oppB], tingSeats: [1] });
+  assert.ok(hard.discardRisk(g2, 0, 'b8', 1) > 40, '报听对手未打过的高点中张具有显著正风险');
+  assert.equal(
+    hard.discardRisk(g2, 0, 'b8', 1),
+    hard.discardRisk(g2, 0, 'b8', 2),
+    'b8 无现物与幺九弱线索时，报听主危险分不受 riskWeight 改动'
+  );
+  assert.equal(
+    hard.discardRisk(g2, 0, 'b8', 1),
+    hard.discardRisk(g3, 0, 'b8', 1),
+    '零暗牌透视：改变对手手牌不影响风险评估'
+  );
 });
 
 test('defenseSlack：校准放宽后 AI 愿意为现物牺牲更多进张', () => {

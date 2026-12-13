@@ -45,10 +45,11 @@ function decideDrawAction(game, room, seat) {
     if (rules.canDeclareTing136(hand, game.melds[seat])) {
       // D1/D3 修复：枚举全部合法弃牌，排除死听口后按"期望 = 剩余张数 × 点数 × 可达牌型倍数"择优。
       // 扣点点得分与胡牌点数线性相关，选错听口 = 本局报废（报听不可逆）。
+      const hardMode = isHard(room, seat);
       const multOpts = {
         qingyise: { enabled: !!room.settings.enableQingYiSe, mult: room.settings.qingYiSeMult || 4 },
         yitiaolong: { enabled: !!room.settings.enableYiTiaoLong, mult: room.settings.yiTiaoLongMult || 4 },
-        shisanyao: { enabled: !!room.settings.enableShiSanYao, mult: room.settings.shiSanYaoMult || 8 },
+        shisanyao: { enabled: !!room.settings.enableShiSanYao, mult: room.settings.shisanyaoMult || room.settings.shiSanYaoMult || 8 },
       };
       let best = null;
       for (const t of [...new Set(hand)]) {
@@ -58,13 +59,17 @@ function decideDrawAction(game, room, seat) {
         const live6 = ting.filter((x) => rules.tilePoints(x) >= 6); // 能点炮/自摸
         if (!live6.length) continue; // 报听硬条件：听口须含 ≥6 点牌
         const live3 = ting.filter((x) => rules.tilePoints(x) >= 3); // 能胡到（含自摸）
-        const remain = (x) => rules.remainingCount(game, seat, x); // 精确机会张（含桌面已见、明牌区、暗杠第 4 张）
+        const remain = (x) =>
+          hardMode ? hard.fairRemainingCount(game, seat, x) : rules.remainingCount(game, seat, x);
         const outs = live3.reduce((a, x) => a + remain(x), 0);
         if (outs === 0) continue; // ① 排除死听口：一张都胡不到
-        const ev = live3.reduce(
-          (a, x) => a + remain(x) * rules.tilePoints(x) * rules.calcMultiplier136([...rest, x], { melds: game.melds[seat] }, multOpts),
-          0
-        ); // ② 按期望择优（③ 乘可达牌型倍数上界：清一色/一条龙/碰碰胡等）
+        const ev = live3.reduce((a, x) => {
+          const pt = rules.tilePoints(x);
+          // 困难档精确区分和牌通道：≥6 点可点炮（三家喂牌）+ 自摸翻倍，3-5 点仅能靠自己摸牌（概率约 1/3）
+          const channelFactor = hardMode && pt < 6 ? 0.35 : 1.0;
+          const mult = rules.calcMultiplier136([...rest, x], { melds: game.melds[seat] }, multOpts);
+          return a + remain(x) * pt * mult * channelFactor;
+        }, 0);
         if (!best || ev > best.ev) best = { tile: t, ev };
       }
       if (best) return { type: 'ting', tile: best.tile };
@@ -86,15 +91,8 @@ function decideDrawAction(game, room, seat) {
     }
     for (const m of game.melds[seat]) {
       if (m.type === 'peng' && cnt.get(m.tile) >= 1) {
-        // D2 修复：补杠前检查报听对手是否等这张牌——命中则跳过补杠，避免把炮送进对手听口
-        // （补杠触发抢杠判定，仅报听对手可抢（≥6 点），被抢者按点炮赔付，未报听者独赔 3 份）。
-        const robbed = (game.tingSeats || []).some(
-          (s) =>
-            s !== seat &&
-            rules.canHuWith(game.hands[s], m.tile, game.melds[s]) &&
-            rules.canHuByPoints(rules.tilePoints(m.tile), 'qianggang')
-        );
-        if (robbed) continue;
+        // D2 公平修复：补杠前基于公开牌河与壁牌判断是否存在被报听对手抢杠的高风险（绝不读取对手暗手牌）
+        if (hard.isFairQianggangRisk(game, seat, m.tile)) continue;
         return { type: 'gang', gangType: 'bugang', tile: m.tile };
       }
     }
@@ -136,7 +134,9 @@ function decideResponseNormal(game, room, seat, prompt) {
  */
 function chooseDiscard(hand, game, room, seat) {
   if (isHard(room, seat)) {
-    const { result, traces } = hard.captureTrace(() => hard.chooseDiscard(hand, game, seat));
+    const { result, traces } = hard.captureTrace(() =>
+      hard.chooseDiscard(hand, game, seat, undefined, room)
+    );
     for (const t of traces) aiJournal.recordDecision(room, seat, t);
     if (result) return result;
   }

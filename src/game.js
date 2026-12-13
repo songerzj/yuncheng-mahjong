@@ -12,6 +12,7 @@
  */
 
 const rules = require('./rules');
+const shanten = require('./shanten');
 const ai = require('./ai');
 const aiDifficulty = require('./ai-difficulty');
 const gameLogger = require('./game-logger');
@@ -3757,7 +3758,18 @@ class GameServer {
     if (done === 0) return true;                                      // 首金必须亮出：唯一可选操作，无条件亮
     if (done >= 3) return false;                                      // 三金封顶，第 4 张零增益
     if (g.locked && g.locked[seat] && done + inHand < 2) return false; // 亮完累计仍 < 2，拿不到点炮资格
-    if (done >= 1 && inHand < 2) return false;                        // 够 1 张就停：保留最后一枚万能牌
+    if (done >= 1 && inHand < 2) {
+      // 困难档「听牌余裕亮金」：若抽掉这枚金牌后余牌本身已 0 向听听牌，亮金不损牌效且多拿金分与牌尾补牌
+      if (ai.isHard(room, seat)) {
+        const rest = g.hands[seat].slice();
+        const idx = rest.indexOf(gold);
+        if (idx >= 0) {
+          rest.splice(idx, 1);
+          if (shanten.shanten(rest, g.melds[seat]) === 0) return true;
+        }
+      }
+      return false; // 普通档或仍需万能牌组牌时：保留最后一枚万能牌
+    }
     return true;
   }
 
@@ -3773,12 +3785,26 @@ class GameServer {
     if (rules.checkHuTieJin(hand, g.melds[seat], g.goldTile)) {
       return { type: 'hu' };
     }
+    const hardMode = ai.isHard(room, seat);
     const cnt = rules.countTiles(hand);
+    const wildCnt = g.goldTile ? (cnt.get(g.goldTile) || 0) : 0;
+    let pairUnits = 0;
     for (const [t, c] of cnt) {
-      if (c === 4 && !rules.isGold(t, g.goldTile)) return { type: 'gang', tile: t, gangType: 'angang' };
+      if (!rules.isGold(t, g.goldTile)) pairUnits += Math.floor(c / 2);
     }
+    // 困难档门清豪华七小对(×4)保护：对子单位+金牌 ≥6 时不暗杠（暗杠即破门清，丧失七对/豪七资格）
+    const protectLuxuryQiDui = hardMode && g.melds[seat].length === 0 && (pairUnits + wildCnt >= 6);
+    if (!protectLuxuryQiDui) {
+      for (const [t, c] of cnt) {
+        if (c === 4 && !rules.isGold(t, g.goldTile)) return { type: 'gang', tile: t, gangType: 'angang' };
+      }
+    }
+    const inBaoHu = this._tieJinInBaoHuZone(room);
+    const oppCanRob = [0, 1, 2, 3].some((s) => s !== seat && this._tieJinCanDianpao(room, s));
     for (const m of g.melds[seat]) {
       if ((m.type === 'peng' || m.type === 'bugang') && (cnt.get(m.tile) || 0) >= 1 && !rules.isGold(m.tile, g.goldTile)) {
+        // 困难档包胡期（剩 ≤4 张被抢杠独赔三家）且场上有可抢杠对手时，稳健跳过补杠
+        if (hardMode && inBaoHu && oppCanRob) continue;
         return { type: 'gang', tile: m.tile, gangType: 'bugang' };
       }
     }
