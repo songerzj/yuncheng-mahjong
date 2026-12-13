@@ -216,7 +216,7 @@ function checkHu(hand, melds) {
     const vals = [...cnt.values()];
     return vals.length === 1 && vals[0] === 2;
   }
-  if (isQiDui(hand)) return true;
+  if (isQiDui(hand) || isShiSanYao(hand)) return true;
   const cnt = countTiles(sortTiles(hand));
   const meldCount = (hand.length - 2) / 3;
   return _tryPairAsEye(cnt, meldCount);
@@ -433,8 +433,12 @@ function calcMultiplier136(hand, info = {}, opts = {}, detail = false) {
   const names = [];
 
   if (melds.length === 0 && isShiSanYao(hand)) {
-    mult = yao.mult;
-    names.push('十三幺');
+    if (yao.enabled) {
+      mult = yao.mult;
+      names.push('十三幺');
+    } else {
+      names.push('平胡');
+    }
   } else {
     const isQD = melds.length === 0 && isQiDui(hand);
     if (isQD) {
@@ -491,6 +495,11 @@ function calcAddPoints136(hand, info = {}, opts = {}) {
     allTiles.every((t) => suitOf(t) === suitOf(allTiles[0]));
   let add = 0;
   const names = [];
+  if (melds.length === 0 && isShiSanYao(hand)) {
+    add += 60;
+    names.push('十三幺');
+    return { add, names };
+  }
   const isQD = melds.length === 0 && isQiDui(hand);
   if (isQD) {
     add += 20;

@@ -334,7 +334,7 @@ test('点炮胡一条龙：胡牌 tile 并入后正确计一条龙倍数', async
 
 test('点炮胡十三幺：胡牌 tile 并入后正确计 8 倍（十三幺）', async () => {
   const srv = newServer();
-  const { room } = makeHuRoom(srv);
+  const { room } = makeHuRoom(srv, { enableShiSanYao: true, shiSanYaoMult: 8 });
   const winnerSeat = 0;
   const hand13 = ['w1', 'w9', 't1', 't9', 'b1', 'b9', 'e', 's', 'x', 'n', 'z', 'f', 'p'];
   const g = setupHuState(room, winnerSeat, hand13, 'z');

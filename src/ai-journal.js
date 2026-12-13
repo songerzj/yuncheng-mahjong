@@ -161,8 +161,10 @@ function finishRound(room) {
       discarder,
       rows: group,
     });
-    // 自动校准只吃困难档样本，普通档固定策略仅展示统计
-    if (difficulty === 'hard') {
+    // 自动校准只吃困难档样本，普通档固定策略仅展示统计；
+    // 4 座全为困难 AI 的零和自博弈平均胜率恒 ≤25%（低于 30% 目标会导致参数向边界振荡），不喂入在线校准
+    const allFourHardAI = rows.length === 4 && rows.every((r) => r.difficulty === 'hard');
+    if (difficulty === 'hard' && !allFourHardAI) {
       for (const r of group) {
         const out = calibration.noteRound({ ...r, variant, difficulty });
         if (out) lastCalibration = out;

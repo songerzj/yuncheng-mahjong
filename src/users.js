@@ -19,9 +19,17 @@ const DATA_DIR = process.env.KD_DATA_DIR
 const USERS_FILE = path.join(DATA_DIR, 'users.json');
 const HISTORY_DIR = path.join(DATA_DIR, 'history');
 
+const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 会话有效期 30 天
+const MAX_SESSIONS = 10000; // 全局会话总上限，防无界内存增长
+const MAX_SESSIONS_PER_USER = 5; // 单账号并发会话上限（超出淘汰该账号最旧会话）
+
 let users = new Map();      // username -> { username, salt, hash, displayName, createdAt }
-let sessions = new Map();   // token -> username
+let sessions = new Map();   // token -> { username, expiresAt }
 let writeChain = Promise.resolve(); // 串行化所有落盘（用户保存 + 历史追加），flush() 可await
+
+function cleanDisplayName(raw, fallback = '') {
+  return String(raw || '').replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 12) || fallback;
+}
 
 function ensureDir() {
   try { if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true }); } catch (e) { /* noop */ }
@@ -92,7 +100,7 @@ function registerUser(username, password, displayName) {
     username,
     salt,
     hash,
-    displayName: String(displayName || username).trim().slice(0, 12) || username,
+    displayName: cleanDisplayName(displayName, username),
     createdAt: Date.now(),
   };
   users.set(username, user);
@@ -115,17 +123,64 @@ function verifyUser(username, password) {
   return publicUser(u);
 }
 
+function _pruneUserSessions(username, keepMax) {
+  const tokens = [];
+  const now = Date.now();
+  for (const [tok, entry] of sessions) {
+    if (!entry || entry.expiresAt <= now) {
+      sessions.delete(tok);
+      continue;
+    }
+    if (entry.username === username) tokens.push(tok);
+  }
+  while (tokens.length > keepMax) {
+    sessions.delete(tokens.shift());
+  }
+}
+
+function revokeUserTokens(username) {
+  username = String(username || '').trim();
+  if (!username) return;
+  for (const [tok, entry] of sessions) {
+    if (entry && entry.username === username) sessions.delete(tok);
+  }
+}
+
 function issueToken(username) {
   const token = crypto.randomBytes(24).toString('hex');
-  sessions.set(token, username);
+  _pruneUserSessions(username, Math.max(0, MAX_SESSIONS_PER_USER - 1));
+  if (sessions.size >= MAX_SESSIONS) {
+    const oldest = sessions.keys().next().value;
+    if (oldest !== undefined) sessions.delete(oldest);
+  }
+  sessions.set(token, { username, expiresAt: Date.now() + SESSION_TTL_MS });
+  return token;
+}
+
+function refreshToken(token) {
+  if (!token) return null;
+  const entry = sessions.get(token);
+  if (!entry) return null;
+  if (Date.now() > entry.expiresAt) {
+    sessions.delete(token);
+    return null;
+  }
+  // 刷新过期时间并移至 Map 末尾（LRU 保活），避免刷新页面不断新造 token
+  sessions.delete(token);
+  entry.expiresAt = Date.now() + SESSION_TTL_MS;
+  sessions.set(token, entry);
   return token;
 }
 
 function getUserByToken(token) {
   if (!token) return null;
-  const username = sessions.get(token);
-  if (!username) return null;
-  const u = users.get(username);
+  const entry = sessions.get(token);
+  if (!entry) return null;
+  if (Date.now() > entry.expiresAt) {
+    sessions.delete(token);
+    return null;
+  }
+  const u = users.get(entry.username);
   return u ? publicUser(u) : null;
 }
 
@@ -217,8 +272,16 @@ const FRIENDS_FILE = path.join(DATA_DIR, 'friends.json');
 let friendGraph = { friends: {}, requests: {} };
 
 function saveFriends() {
-  writeChain = writeChain.then(() =>
-    fsp.writeFile(FRIENDS_FILE, JSON.stringify(friendGraph)).catch(() => { /* noop */ }));
+  // 原子写：先写 .tmp 再 rename，避免进程退出留下半截 JSON 导致好友关系丢失
+  writeChain = writeChain.then(async () => {
+    const tmp = FRIENDS_FILE + '.tmp';
+    try {
+      await fsp.writeFile(tmp, JSON.stringify(friendGraph, null, 2));
+      await fsp.rename(tmp, FRIENDS_FILE);
+    } catch (e) {
+      try { await fsp.unlink(tmp); } catch (e2) { /* 残留 tmp 清理失败忽略 */ }
+    }
+  });
 }
 
 function loadFriends() {
@@ -229,6 +292,13 @@ function loadFriends() {
     friendGraph = { friends: obj.friends || {}, requests: obj.requests || {} };
   } catch (e) {
     friendGraph = { friends: {}, requests: {} };
+    try {
+      if (e.code !== 'ENOENT' && fs.existsSync(FRIENDS_FILE)) {
+        const bak = FRIENDS_FILE + '.corrupt-' + new Date().toISOString().replace(/[:.]/g, '-');
+        fs.renameSync(FRIENDS_FILE, bak);
+        console.error('[users] friends.json 解析失败，已备份到 ' + bak + '（可人工恢复）');
+      }
+    } catch (e2) { /* 备份失败不阻塞启动 */ }
   }
 }
 
@@ -315,7 +385,7 @@ function changeDisplayName(username, displayName) {
     e.code = 'NO_USER';
     throw e;
   }
-  displayName = String(displayName || '').trim().slice(0, 12);
+  displayName = cleanDisplayName(displayName, '');
   if (!displayName) {
     const e = new Error('昵称不能为空');
     e.code = 'PARAM';
@@ -343,6 +413,8 @@ function changePassword(username, oldPassword, newPassword) {
   const salt = crypto.randomBytes(16).toString('hex');
   u.salt = salt;
   u.hash = hashPassword(newPassword, salt);
+  // 改密后立即吊销该账号所有旧会话 token，防止已泄露 token 继续可用
+  revokeUserTokens(username);
   scheduleSave();
   return true;
 }
@@ -357,9 +429,7 @@ function deleteAccount(username) {
   }
   users.delete(username);
   // 删除所有指向该账号的会话 token
-  for (const [token, uname] of sessions) {
-    if (uname === username) sessions.delete(token);
-  }
+  revokeUserTokens(username);
   // 删除历史对局文件（串行进 writeChain，排在已挂起的 appendFile 之后，避免竞争）
   const file = path.join(HISTORY_DIR, username + '.jsonl');
   writeChain = writeChain.then(() =>
@@ -397,6 +467,8 @@ module.exports = {
   registerUser,
   verifyUser,
   issueToken,
+  refreshToken,
+  revokeUserTokens,
   getUserByToken,
   logoutToken,
   appendHistory,

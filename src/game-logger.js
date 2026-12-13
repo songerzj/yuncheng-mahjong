@@ -80,7 +80,10 @@ function installExitHooks() {
     try {
       for (const l of registry) await l.flush();
     } catch {}
-    process.exit(code); // 重新交还终止语义（默认行为已被监听器接管）
+    // 若宿主（如 server.js）注册了自己的优雅退出监听器，则交由宿主完成账号落盘与连接关闭后再退出
+    if (process.listenerCount(sig) === 0) {
+      process.exit(code); // 重新交还终止语义（默认行为已被监听器接管）
+    }
   };
 
   process.once('SIGINT', onSignal('SIGINT', 130));

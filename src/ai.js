@@ -203,6 +203,8 @@ function chooseDiscardNormal(hand, game, room, seat) {
       const nt = s + (num + d);
       if (num + d >= 1 && num + d <= 9 && cnt.get(nt)) score += 3 - Math.abs(d);
     }
+    // 孤张字牌无法成顺，保留价值低于可靠张的 1/9 边张
+    if (c === 1 && rules.HONOR_NAMES[t]) score -= 2;
     // 边张价值略低
     if (num === 1 || num === 9) score -= 1;
     // 安全牌优先打出（权重随放炮风险缩放）

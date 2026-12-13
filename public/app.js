@@ -132,6 +132,7 @@
         syncHostedNoticeFromRoom(msg.room);
         const prevState = state.room && state.room.state;
         state.room = msg.room;
+        voiceSyncPeers();
         renderRoomView();
         // 不在确认阶段时清理结算确认区，避免跨局/跨房间残留
         if (!msg.room.settleConfirms) {
@@ -307,6 +308,10 @@
         break;
       case 'change_password_result':
         if (msg.ok) {
+          if (msg.token) {
+            state.token = msg.token;
+            store.setItem('kd.token', msg.token);
+          }
           hideModal('account-modal');
           toast('密码已修改');
         } else {
@@ -393,6 +398,7 @@
   let voiceEnabled = false; // 语音开关状态
   let voiceLocalStream = null; // 本地麦克风音轨
   const voicePcs = new Map(); // targetId -> RTCPeerConnection
+  const voicePeerNames = new Map(); // targetId -> peer.name（座位代称复用时识别换人）
   const voiceAudioEls = new Map(); // targetId -> <audio>
   const speakingSeats = new Set(); // 正在说话的座位号
 
@@ -446,6 +452,7 @@
     if (!voiceEnabled || !voiceLocalStream || voicePcs.has(peer.id)) return;
     const pc = new RTCPeerConnection();
     voicePcs.set(peer.id, pc);
+    voicePeerNames.set(peer.id, peer.name || '');
     pc.onicecandidate = (ev) => {
       if (ev.candidate) {
         send({ type: 'voice_signal', target: peer.id, sig: { kind: 'ice', candidate: ev.candidate } });
@@ -486,6 +493,7 @@
       try { pc.close(); } catch (e) { /* ignore */ }
       voicePcs.delete(targetId);
     }
+    voicePeerNames.delete(targetId);
     const audio = voiceAudioEls.get(targetId);
     if (audio) {
       try { audio.pause(); audio.srcObject = null; audio.remove(); } catch (e) { /* ignore */ }
@@ -495,6 +503,19 @@
     if (seat != null) { speakingSeats.delete(seat); syncSpeaking(); }
   }
 
+  // 房间人员变动时同步回收已离座/离线或同座位已换人的旧 RTCPeerConnection
+  function voiceSyncPeers() {
+    if (voicePcs.size === 0) return;
+    const pls = (state.room && state.room.players) || [];
+    for (const targetId of [...voicePcs.keys()]) {
+      const pl = pls.find((x) => x && x.id === targetId);
+      const prevName = voicePeerNames.get(targetId);
+      if (!pl || pl.isAI || !pl.connected || (prevName && pl.name !== prevName)) {
+        voiceRemovePeer(targetId);
+      }
+    }
+  }
+
   // 收到信令：offer -> 建 pc + answer；answer -> setRemoteDescription；ice -> addIceCandidate
   async function handleVoiceSignal(msg) {
     const fromId = msg.from;
@@ -502,18 +523,17 @@
     if (!fromId || !sig || typeof sig !== 'object') return;
     if (sig.kind === 'offer') {
       if (!voiceEnabled || !voiceLocalStream) return; // 未开启语音则忽略对端邀请
-      let pc = voicePcs.get(fromId);
-      if (!pc) {
-        pc = new RTCPeerConnection();
-        voicePcs.set(fromId, pc);
-        pc.onicecandidate = (ev) => {
-          if (ev.candidate) {
-            send({ type: 'voice_signal', target: fromId, sig: { kind: 'ice', candidate: ev.candidate } });
-          }
-        };
-        pc.ontrack = (ev) => voiceOnTrack(fromId, ev);
-        voiceLocalStream.getTracks().forEach((t) => pc.addTrack(t, voiceLocalStream));
-      }
+      if (voicePcs.has(fromId)) voiceRemovePeer(fromId); // 收到新 offer 时清理同座位残留旧连接
+      const pc = new RTCPeerConnection();
+      voicePcs.set(fromId, pc);
+      voicePeerNames.set(fromId, msg.fromName || '');
+      pc.onicecandidate = (ev) => {
+        if (ev.candidate) {
+          send({ type: 'voice_signal', target: fromId, sig: { kind: 'ice', candidate: ev.candidate } });
+        }
+      };
+      pc.ontrack = (ev) => voiceOnTrack(fromId, ev);
+      voiceLocalStream.getTracks().forEach((t) => pc.addTrack(t, voiceLocalStream));
       try {
         await pc.setRemoteDescription(sig.sdp);
         const answer = await pc.createAnswer();
@@ -899,7 +919,7 @@
       ${tjGold}
       ${baoHuTip}
       <div class="wall-count">牌墙 <b>${game.wallCount}</b></div>
-      <div class="turn-info${turnSt.mine ? ' my-turn' : ''}">${turnSt.text}</div>
+      <div class="turn-info${turnSt.mine ? ' my-turn' : ''}">${esc(turnSt.text)}</div>
       <div class="action-bar" id="action-bar"></div>
     </div>`;
     for (let seat = 0; seat < 4; seat++) {
@@ -2044,15 +2064,20 @@
     </div>`;
   }
 
-  // 结算四家手牌：hu 局显示本局得分；胡牌者标 winnerLabel（单局「（胡）」/房间结算「（赢）」）
+  // 结算四家手牌：hu 局显示本局得分；胡牌者标 winnerLabel（单局「（胡）」/房间结算「（赢）」，兼容一炮多响 winSeats）
   function settleHandsHtml(result, opts = {}) {
     const winSeat = opts.winSeat != null ? opts.winSeat : result.winnerSeat;
+    const winSet = new Set(
+      Array.isArray(opts.winSeats) && opts.winSeats.length
+        ? opts.winSeats
+        : (winSeat != null ? [winSeat] : [])
+    );
     const winnerLabel = opts.winnerLabel || '（胡）';
     const withScore = result.type === 'hu';
     const goldTile = opts.goldTile;
     const rows = (result.hands || []).map((h) => h ? `
         <div class="row">
-          <b>${esc(h.name)}${h.seat === winSeat ? winnerLabel : ''}</b>
+          <b>${esc(h.name)}${winSet.has(h.seat) ? winnerLabel : ''}</b>
           ${h.hand.map((t) => tileHtml(t, 'tiny', 0, false, false, undefined, false, goldTile)).join('')}
           ${h.melds && h.melds.length ? '<span>|</span>' + renderMelds(h.melds, true, goldTile) : ''}
           ${withScore ? `<span class="settle-round-score">${h.roundScore >= 0 ? '+' : ''}${h.roundScore}</span>` : ''}
@@ -2074,7 +2099,8 @@
     const winnerLabel = opts.winnerLabel || '（胡）';
     const compact = !!opts.compact;
     const nameOf = (s) => settleNameOf(result, s);
-    const settleHands = settleHandsHtml(result, { winnerLabel });
+    const allWinSeats = (result.winners || []).map((w) => w.winnerSeat).filter(Number.isInteger);
+    const settleHands = settleHandsHtml(result, { winnerLabel, winSeats: allWinSeats });
     if (result.type === 'draw') {
       const flowLabel = state.room && state.room.settings && state.room.settings.dealerFlow === 'keep' ? '庄家连庄' : '下家接庄';
       if (compact) {
@@ -2097,7 +2123,7 @@
         `<span class="zm-tile${isZhongMaTile(t) ? ' zm-hit' : ''}">${tileHtml(t, 'tiny')}</span>`
       ).join('');
       const hitTxt = count > 0 ? `中 ${count} 张 ×${mult || 1}` : '未中';
-      return `<div class="settle-zm"><span class="settle-zm-label">${label}（${hitTxt}）</span>${tileSpans}</div>`;
+      return `<div class="settle-zm"><span class="settle-zm-label">${esc(label)}（${hitTxt}）</span>${tileSpans}</div>`;
     };
     const zhaBlockMulti = (w) =>
       zhaMaBlock(`${nameOf(w.winnerSeat)} 扎码`, w.zhaMaTiles, w.zhaMaCount || 0, w.zmaMult || 1);
@@ -2106,17 +2132,17 @@
       : zhaMaBlock('扎码', result.zhaMaTiles, result.zhaMaCount || 0, result.zmaMult || result.mult || 1);
     const multiText = (result.winners || []).length > 1
       ? `<div class="settle-sub">一炮多响：${result.winners.map((w) =>
-          `${nameOf(w.winnerSeat)}（${w.winType === 'zimo' ? '自摸' : w.winType === 'qianggang' ? '抢杠胡' : '点炮胡'}${w.zmaMult ? '，中码×' + w.zmaMult : ''}）`).join('、')}</div>`
+          `${esc(nameOf(w.winnerSeat))}（${w.winType === 'zimo' ? '自摸' : w.winType === 'qianggang' ? '抢杠胡' : '点炮胡'}${w.zmaMult ? '，中码×' + w.zmaMult : ''}）`).join('、')}</div>`
       : '';
     if (compact) {
       return `<div class="settle-head">
-        <div class="settle-sub">${prefix}${winner ? winner.name : ''} ${winLabel} ${tileText(result.tile)} · ${calcText} → ${result.score >= 0 ? '+' : ''}${result.score} 分</div>
+        <div class="settle-sub">${prefix}${esc(winner ? winner.name : '')} ${winLabel} ${tileText(result.tile)} · ${calcText} → ${result.score >= 0 ? '+' : ''}${result.score} 分</div>
       </div>${zmaBlocks}${paymentTableHtml(result)}` + settleHands;
     }
     return `
       <div class="settle-head">
         <div class="settle-big">${result.score >= 0 ? '+' : ''}${result.score}</div>
-        <div class="settle-sub">红中麻将 · ${winner ? winner.name : ''} ${winLabel} ${tileText(result.tile)}</div>
+        <div class="settle-sub">红中麻将 · ${esc(winner ? winner.name : '')} ${winLabel} ${tileText(result.tile)}</div>
         <div class="settle-sub">${calcText}</div>
         ${multiText}
       </div>
@@ -2181,13 +2207,13 @@
     const winLabel = winLabelOf(result.winType);
     if (compact) {
       return `<div class="settle-head">
-        <div class="settle-sub">${prefix}${winner ? winner.name : ''} ${winLabel} ${tileText(result.tile)} · 亮金 ${result.goldCount || 0} 张 · 金分 ${result.goldScore || 0}${result.shapeNames && result.shapeNames.length ? ' · ' + esc(result.shapeNames.join('、')) + '×' + (result.shapeMult || 1) : ''}${result.baoHu ? ' · 包胡' : ''} → ${result.winnerGain >= 0 ? '+' : ''}${result.winnerGain} 分</div>
+        <div class="settle-sub">${prefix}${esc(winner ? winner.name : '')} ${winLabel} ${tileText(result.tile)} · 亮金 ${result.goldCount || 0} 张 · 金分 ${result.goldScore || 0}${result.shapeNames && result.shapeNames.length ? ' · ' + esc(result.shapeNames.join('、')) + '×' + (result.shapeMult || 1) : ''}${result.baoHu ? ' · 包胡' : ''} → ${result.winnerGain >= 0 ? '+' : ''}${result.winnerGain} 分</div>
       </div>${goldBlock}${shangjinBlock}${lockBlock}${shapeBlock}${baoHuBlock}${payBlock}` + settleHands;
     }
     return `
       <div class="settle-head">
         <div class="settle-big">${result.winnerGain >= 0 ? '+' : ''}${result.winnerGain}</div>
-        <div class="settle-sub">运城贴金麻将 · ${winner ? winner.name : ''} ${winLabel} ${tileText(result.tile)}</div>
+        <div class="settle-sub">运城贴金麻将 · ${esc(winner ? winner.name : '')} ${winLabel} ${tileText(result.tile)}</div>
         <div class="settle-sub">亮金 ${result.goldCount || 0} 张（三金封顶）· 金分 ${result.goldScore || 0}${result.huGain ? ' · 胡分 ' + result.huGain : ''}</div>
         ${shapeBlock}
         ${baoHuBlock}
@@ -2219,7 +2245,7 @@
     const isAdd = result.scoreModel === 'add';
     const settleHands = settleHandsHtml(result, { winnerLabel });
     if (result.type === 'draw') {
-      const ting = (result.tingSeats || []).map((s) => result.hands[s] ? result.hands[s].name : '').join('、');
+      const ting = (result.tingSeats || []).map((s) => result.hands[s] ? esc(result.hands[s].name) : '').join('、');
       const flowLabel = state.room && state.room.settings && state.room.settings.dealerFlow === 'keep' ? '庄家连庄' : '下家接庄';
       if (compact) {
         return `<div class="settle-head"><div class="settle-sub">${prefix}流局（${flowLabel}）${ting ? '，听牌者：' + ting : ''}</div></div>` + settleHands;
@@ -2248,7 +2274,7 @@
       : '';
     if (compact) {
       return `<div class="settle-head">
-        <div class="settle-sub">${prefix}${winner ? winner.name : ''} ${winLabel} ${tileText(result.tile)} · ${multText} · ${calcText}${shooterNoteParen} → ${result.score >= 0 ? '+' : ''}${result.score} 分</div>
+        <div class="settle-sub">${prefix}${esc(winner ? winner.name : '')} ${winLabel} ${tileText(result.tile)} · ${multText} · ${calcText}${shooterNoteParen} → ${result.score >= 0 ? '+' : ''}${result.score} 分</div>
         </div>${paymentTableHtml(result)}` + settleHands;
     }
     return `
@@ -2561,7 +2587,7 @@
   };
 
   const SPEECH_NUM_CN = ['', '一', '二', '三', '四', '五', '六', '七', '八', '九'];
-  const SPEECH_HONOR = { e: '东风', s: '南风', x: '西风', n: '北风', z: '红中', f: '发财', p: '白板' };
+  const SPEECH_HONOR = { e: '东风', s: '南风', x: '西风', n: '北风', z: '红中', z0: '红中', f: '发财', p: '白板' };
   // zh-CN 语音按名称启发式匹配性别：常见女声（Huihui/Yaoyao/Xiaoxiao/Yunxi 等）与男声（YunJian/YunYang 等）
   const SPEECH_FEMALE_RE = /huihui|yaoyao|xiaoxiao|yunxi|xiaoyi|meijia|tingting|female|女/i;
   const SPEECH_MALE_RE = /yunjian|yunyang|kangkang|male|男/i;
@@ -2771,13 +2797,17 @@
       }
       voiceState.prevMelds[seat] = cur;
     }
-    // 胡：winners 由无到有（点炮/自摸/抢杠胡）；AI 胡牌不播报（音效对所有玩家播）
+    // 胡：winners 由无到有（点炮/自摸/抢杠胡）；仅全为 AI 胡牌时不播报语音，含任意真人胡牌均播报
     if (game.winners && !voiceState.hadWinners) {
       if (game.winners.type === 'hu') {
+        const multiSeats = Array.isArray(game.winners.winners)
+          ? game.winners.winners.map((w) => w && w.winnerSeat).filter(Number.isInteger)
+          : [];
         const ws = game.winners.winner != null ? game.winners.winner : game.winners.winnerSeat;
-        const winner = game.players[ws];
+        const winSeats = multiSeats.length ? multiSeats : [ws];
+        const hasHumanWinner = winSeats.some((s) => !game.players[s] || !game.players[s].isAI);
         const wt = game.winners.winType;
-        if (!winner || !winner.isAI) {
+        if (hasHumanWinner) {
           speakText(wt === 'zimo' ? '自摸' : wt === 'qianggang' ? '抢杠胡' : '胡了', 'hu:' + game.roundNo);
         }
         playSfx(wt === 'zimo' ? 'zimo' : 'hu');

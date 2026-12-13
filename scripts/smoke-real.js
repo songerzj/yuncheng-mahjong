@@ -45,7 +45,7 @@ function findHand(obj) {
   if (!obj || typeof obj !== 'object') return null;
   for (const k of Object.keys(obj)) {
     const v = obj[k];
-    if (Array.isArray(v) && v.length >= 13 && v.length <= 14 && v.every(x => typeof x === 'string' && /^[wtbz]/.test(x))) return v;
+    if (Array.isArray(v) && v.length >= 13 && v.length <= 14 && v.every(x => typeof x === 'string' && /^(?:[wtb][1-9]|z0|[esxnzfp])$/.test(x))) return v;
     if (typeof v === 'object') { const r = findHand(v); if (r) return r; }
   }
   return null;
@@ -69,14 +69,12 @@ function findHand(obj) {
   const room = await nextMsg(a, o => o.type === 'room_state' && o.room);
   check('create_room 返回 4 位房间码', !!room.room && /^\d{4}$/.test(room.room.id), 'room=' + (room.room && room.room.id));
 
-  // 4. start_game -> 进入对局
+  // 4. start_game -> 进入对局并校验发牌
   a.send(JSON.stringify({ type: 'start_game' }));
-  const gv = await nextMsg(a, o => o.type === 'game_view' || (o.type === 'room_state' && o.room && o.room.state === 'playing'), 9000);
-  const playing = gv.type === 'game_view' || (gv.room && gv.room.state === 'playing');
-  check('start_game 后进入对局(playing)', playing, 'type=' + gv.type);
+  const gv = await nextMsg(a, o => o.type === 'game_state', 9000);
+  check('start_game 后收到对局状态(game_state)', gv.type === 'game_state', 'type=' + gv.type);
   const hand = findHand(gv);
-  if (hand) check('本家手牌已发(13/14 张)', hand.length === 13 || hand.length === 14, 'len=' + hand.length);
-  else console.log('INFO - game_view 已收到（手牌字段名未识别，跳过张数断言）');
+  check('本家手牌已发(13/14 张)', !!hand && (hand.length === 13 || hand.length === 14), 'len=' + (hand && hand.length));
 
   // 5. 安全：错误 secret 重连被拒
   const b = await open();

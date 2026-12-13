@@ -1634,9 +1634,10 @@ class GameServer {
       resolveFn = (r2, g2, pending) => this._tryResolvePending(r2, g2, pending);
       onPass = (g2, s) => { g2.huPassed[s] = true; };
     } else if (this._isHongZhong(room)) {
-      // 红中：一炮多响
-      for (let s = 0; s < 4; s++) {
-        if (s === seat || !room.players[s]) continue;
+      // 红中：一炮多响（按距被抢杠者逆时针顺序排列，保证首响连庄与结算顺序稳定）
+      for (let i = 1; i <= 3; i++) {
+        const s = (seat + i) % 4;
+        if (!room.players[s]) continue;
         if (rules.canHuHongZhongWith(g.hands[s], tile, g.melds[s])) grabbers.push(s);
       }
       resolveFn = (r2, g2, pending) => this._tryResolvePending(r2, g2, pending);
@@ -1833,6 +1834,7 @@ class GameServer {
       mode136: true,
       winType: info.winType,
       winner: winnerSeat,
+      winnerSeat,
       tile: info.tile,
       discarder: isZimo ? -1 : info.discarder,
       goldMother: g.goldMother,
@@ -1957,11 +1959,13 @@ class GameServer {
     g._accPayments = g._accPayments.concat(payments);
     const gangPay = this._buildGangPayments(room);
     const allPayments = g._accPayments.concat(gangPay);
-    // 兼容结算视图（一炮多响时保留最后一家主信息 + winners 明细列表）
+    // 兼容结算视图（一炮多响时主 winnerSeat 与下局庄家取逆时针首响赢家，全体赢家见 winners 明细列表）
+    const primaryWinner = g.hzWinners[0].winnerSeat;
+    const allWinnerSeats = g.hzWinners.map((w) => w.winnerSeat);
     g.winners = {
       type: 'hu',
       variant: 'hongzhong',
-      winnerSeat,
+      winnerSeat: primaryWinner,
       winType: info.winType,
       winners: g.hzWinners.slice(),
       totalFan: 0,
@@ -1976,9 +1980,9 @@ class GameServer {
       tile: info.tile,
       discarder: info.winType === 'zimo' ? null : info.discarder,
       payments: allPayments,
-      hands: this._revealHandsWithWinTile(room, winnerSeat, info),
+      hands: this._revealHandsWithWinTile(room, primaryWinner, info, allWinnerSeats),
     };
-    room.lastWinner = winnerSeat;
+    room.lastWinner = primaryWinner;
     this._log(
       room,
       `${this._pName(room, winnerSeat)} ${winLabel} ${rules.tileName(info.tile)}${zhaMaCount ? `（中码 ${zhaMaCount} 张 ×${zmaMult}）` : ''} → +${winnerGain} 分`
@@ -2605,6 +2609,9 @@ class GameServer {
         this._finishHuRound(room);
         return;
       }
+      if (room.settings.allowTing && !g.tingSeats.includes(p.seat)) {
+        return this._err(p, '未报听不能胡牌');
+      }
       if (!rules.checkHu(g.hands[p.seat], g.melds[p.seat])) return this._err(p, '手牌不构成胡牌');
       // 自摸胡点数限制：1/2 点不能胡
       if (!rules.canHuByPoints(rules.tilePoints(g.drawnTile), 'zimo')) {
@@ -3201,13 +3208,26 @@ class GameServer {
    * 结算手牌展示：基于真实手牌（_revealHands），点炮/抢杠胡赢家补入胡的那张牌（14 张完整展示），自摸不补（胡牌已在手）。
    * 仅影响展示，g.hands 原始数据与 _settleHu 局部算番副本均不受影响。
    */
-  _revealHandsWithWinTile(room, winnerSeat, info) {
-    const revealed = this._revealHands(room, { skipSeat: winnerSeat });
-    if (info.winType !== 'zimo') {
-      const w = revealed.find((r) => r && r.seat === winnerSeat);
-      if (w) w.hand = rules.sortTiles([...w.hand, info.tile]);
-    }
-    return revealed;
+  _revealHandsWithWinTile(room, winnerSeat, info, extraWinSeats = null) {
+    const winSeats = Array.isArray(extraWinSeats) && extraWinSeats.length ? extraWinSeats : [winnerSeat];
+    const winSet = new Set(winSeats);
+    const g = room.game;
+    return [0, 1, 2, 3].map((s) => {
+      if (!room.players[s]) return null;
+      let hand;
+      if (winSet.has(s)) {
+        hand = info.winType !== 'zimo' ? [...g.hands[s], info.tile] : g.hands[s].slice();
+      } else {
+        hand = this._revealHandOf(room, s);
+      }
+      return {
+        seat: s,
+        name: room.players[s].name,
+        hand: rules.sortTiles(hand),
+        melds: g.melds[s],
+        roundScore: room.players[s].roundScore,
+      };
+    });
   }
 
   // ============ 工具方法 ============

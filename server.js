@@ -16,6 +16,8 @@ const zlib = require('zlib');
 const { WebSocketServer } = require('ws');
 const { GameServer } = require('./src/game');
 const { createTtsBridge, PRESET_TEXTS } = require('./src/tts-bridge');
+const users = require('./src/users');
+const aiJournal = require('./src/ai-journal');
 
 const PORT = Number(process.env.PORT || 3100);
 const PORT_HTTPS = Number(process.env.PORT_HTTPS || 3443);
@@ -281,8 +283,14 @@ function shutdown(signal) {
     if (!s) continue;
     try { s.close(); } catch (e) { /* 关闭失败忽略 */ }
   }
-  // 兜底强制退出；game-logger 已注册 exit 钩子，会同步冲刷未落盘的对局日志
-  setTimeout(() => process.exit(0), 300).unref();
+  // 等待账号/好友/历史对局以及对局与 AI 日志全部落盘后再退出，同时设超时兜底防悬挂
+  const flushes = [
+    users.flush(),
+    game.gameLogger ? game.gameLogger.flush() : Promise.resolve(),
+    aiJournal.flush(),
+  ];
+  Promise.allSettled(flushes).finally(() => process.exit(0));
+  setTimeout(() => process.exit(0), 1500).unref();
 }
 for (const sig of ['SIGINT', 'SIGTERM']) {
   process.on(sig, () => shutdown(sig));

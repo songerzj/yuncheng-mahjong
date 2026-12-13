@@ -8,6 +8,7 @@
  */
 
 const users = require('../users');
+const aiJournal = require('../ai-journal');
 
 const accountMixin = {
   _register(ws, msg) {
@@ -23,13 +24,15 @@ const accountMixin = {
   _login(ws, msg) {
     // 支持两种登录：{username,password} 或 {token}（token 登录用于刷新页面后自动重登）
     let u;
-    if (msg && msg.token) u = users.getUserByToken(msg.token);
+    const existingToken = msg && msg.token ? String(msg.token) : '';
+    if (existingToken) u = users.getUserByToken(existingToken);
     else u = users.verifyUser(msg && msg.username, msg && msg.password);
     if (!u) {
       this._sendWs(ws, { type: 'error', code: 'AUTH_INVALID', message: '用户名或密码错误' });
       return;
     }
-    const token = users.issueToken(u.username); // 重新签发，旧 token 自然失效
+    // token 重登直接续期复用原 token（消除刷新页面无限堆积会话，同时保持多标签页兼容）；密码登录签发新 token
+    const token = existingToken ? (users.refreshToken(existingToken) || users.issueToken(u.username)) : users.issueToken(u.username);
     this._sendWs(ws, { type: 'logged_in', token, user: u });
   },
 
@@ -38,25 +41,42 @@ const accountMixin = {
     this._sendWs(ws, { type: 'logged_out' });
   },
 
-  // 修改显示昵称（登录用户名不变）
+  // 修改显示昵称（登录用户名不变），并同步当前在线连接与等待房/大厅显示名
   _changeName(ws, msg) {
     const account = this._accountOf(ws, msg);
     if (!account) return this._sendWs(ws, { type: 'change_name_result', ok: false, code: 'AUTH', message: '请先登录' });
     try {
       const user = users.changeDisplayName(account, msg && msg.name);
+      if (this.players) {
+        let lobbyDirty = false;
+        for (const pl of this.players.values()) {
+          if (!pl || pl.account !== account) continue;
+          pl.name = user.displayName;
+          const room = pl.roomId && this.rooms ? this.rooms.get(pl.roomId) : null;
+          if (room) {
+            if (room.ownerId === pl.id) {
+              room.ownerName = user.displayName;
+              lobbyDirty = true;
+            }
+            if (typeof this._broadcastRoomState === 'function') this._broadcastRoomState(room);
+          }
+        }
+        if (lobbyDirty && typeof this._broadcastLobby === 'function') this._broadcastLobby();
+      }
       this._sendWs(ws, { type: 'change_name_result', ok: true, user });
     } catch (e) {
       this._sendWs(ws, { type: 'change_name_result', ok: false, code: e.code || 'ERR', message: e.message });
     }
   },
 
-  // 修改密码：验证旧密码后更新
+  // 修改密码：验证旧密码后更新（旧 token 已在 changePassword 内全量吊销，给当前操作连接签发新 token 保持登录态）
   _changePassword(ws, msg) {
     const account = this._accountOf(ws, msg);
     if (!account) return this._sendWs(ws, { type: 'change_password_result', ok: false, code: 'AUTH', message: '请先登录' });
     try {
       users.changePassword(account, msg && msg.oldPassword, msg && msg.newPassword);
-      this._sendWs(ws, { type: 'change_password_result', ok: true });
+      const token = users.issueToken(account);
+      this._sendWs(ws, { type: 'change_password_result', ok: true, token });
     } catch (e) {
       this._sendWs(ws, { type: 'change_password_result', ok: false, code: e.code || 'ERR', message: e.message });
     }
@@ -200,7 +220,8 @@ const accountMixin = {
     const variant = room.settings ? room.settings.variant : 'unknown';
     const roundNo = room.roundNo || 0;
     const type = winners.type; // 'hu' | 'draw'
-    const winnerSeat = type === 'hu' ? winners.winnerSeat : -1;
+    // 兼容三玩法赢家字段：扣点点 winnerSeat、贴金 winner/winnerSeat、红中一炮多响 hzWinners
+    const winSeats = type === 'hu' ? aiJournal.winnerSeatsOf(room) : [];
     for (const pl of room.players) {
       if (!pl || !pl.account) continue; // 游客不记录
       users.appendHistory(pl.account, {
@@ -211,7 +232,7 @@ const accountMixin = {
         name: pl.name,
         delta: pl.roundScore || 0,
         total: pl.score || 0,
-        isWin: type === 'hu' && winnerSeat === pl.seat,
+        isWin: type === 'hu' && winSeats.includes(pl.seat),
         type,
       });
     }
