@@ -170,3 +170,30 @@ test('D4 暗杠降级：手牌对子单位≥6 且未报听时不暗杠 4 张同
   assert.notEqual(act.type, 'gang', '七小对在射程内，暗杠破坏对子结构，必须放弃');
   assert.equal(act.type, 'play', '应正常出牌');
 });
+
+test('零透视：普通档 decideDrawAction 报听选牌与 remainingCount 均不得偷看他人暗杠真牌', () => {
+  const tingRoom = { settings: { allowTing: true, aiDifficulty: 'normal' } };
+  // 座位 0 手牌：扣 e 则单钓 z(10点)，扣 z 则单钓 e(10点)
+  // 座位 1 暗杠了 z（牌桌背面朝上，座位 0 公平视角不可见）
+  const baseHand = ['w1', 'w2', 'w3', 'w4', 'w5', 'w6', 't1', 't2', 't3', 'b1', 'b2', 'b3', 'e', 'z'];
+  const gameOppAngangZ = makeGame({
+    drawnTile: 'z',
+    hands: [baseHand, ['t9']],
+    melds: [[], [{ type: 'angang', tile: 'z', tiles: ['z', 'z', 'z', 'z'] }], [], []],
+  });
+  const gameOppAngangT9 = makeGame({
+    drawnTile: 'z',
+    hands: [baseHand, ['t9']],
+    melds: [[], [{ type: 'angang', tile: 't9', tiles: ['t9', 't9', 't9', 't9'] }], [], []],
+  });
+
+  // 1) remainingCount 站在座位 0 视角：他人暗杠 z 不可见（仍视作未知 3 张 = 4 - 自己手牌 1 张），自己视角看自己暗杠才算已见
+  assert.equal(rules.remainingCount(gameOppAngangZ, 0, 'z'), 3, '他人暗杠真牌不可见，不得扣减剩余张数');
+  assert.equal(rules.remainingCount(gameOppAngangZ, 1, 'z'), 0, '暗杠者本人视角可见自己的 4 张暗杠');
+
+  // 2) 普通档报听决策不得因对手暗杠牌面不同而改变（零透视一致性）
+  const actWhenOppZ = ai.decideDrawAction(gameOppAngangZ, tingRoom, 0);
+  const actWhenOppT9 = ai.decideDrawAction(gameOppAngangT9, tingRoom, 0);
+  assert.equal(actWhenOppZ.type, 'ting');
+  assert.deepEqual(actWhenOppZ, actWhenOppT9, '改变对手暗杠牌面不得影响普通档 AI 报听扣牌选择');
+});

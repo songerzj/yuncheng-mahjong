@@ -53,7 +53,7 @@ function fairRemainingCount(game, viewerSeat, tile) {
     for (const t of myHand) if (t === tile) used++;
   }
   const myKou = game.kouTiles && game.kouTiles[viewerSeat];
-  if (myKou && myKou !== 'back' && myKou === tile) used++;
+  if (typeof myKou === 'string' && myKou !== 'back' && myKou === tile) used++;
 
   const discards = game.discards || [];
   for (let s = 0; s < discards.length; s++) {

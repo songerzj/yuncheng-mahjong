@@ -344,7 +344,8 @@ function canDeclareTing136(hand, melds) {
 }
 
 /**
- * 剩余可及张数：4 − 自己手牌持有 − 桌面已见（弃牌；'back' 暗扣不可见不统计）− 全部明牌区（含暗杠第 4 张）。
+ * 剩余可及张数（公平视角）：4 − 自己手牌持有 − 自己暗扣 − 桌面已见（弃牌；'back' 暗扣不可见不统计）
+ * − 公开副露与本家暗杠（他人暗杠为 4 张牌背，不可见不统计）− 贴金公开亮金区。
  * 用于 AI 报听选牌/听口质量评估（机会张统计，D1 修复依赖）。
  * @param {object} game 游戏状态（需含 hands / discards / melds）
  * @param {number} seat 本座位
@@ -352,17 +353,33 @@ function canDeclareTing136(hand, melds) {
  * @returns {number} 0-4
  */
 function remainingCount(game, seat, tile) {
+  if (!game || !tile) return 0;
   let used = (game.hands && game.hands[seat] ? countTiles(game.hands[seat]).get(tile) || 0 : 0);
+  const myKou = game.kouTiles && game.kouTiles[seat];
+  if (typeof myKou === 'string' && myKou !== 'back' && myKou === tile) used++;
   for (const d of game.discards || []) {
-    for (const t of d) {
+    for (const t of d || []) {
       if (t !== 'back' && t === tile) used++;
     }
   }
-  for (const ms of game.melds || []) {
+  const melds = game.melds || [];
+  for (let s = 0; s < melds.length; s++) {
+    const ms = melds[s] || [];
     for (const m of ms) {
-      for (const t of m.tiles || []) {
-        if (t === tile) used++;
+      if (!m) continue;
+      if (s !== seat && m.type === 'angang') continue;
+      if (Array.isArray(m.tiles) && m.tiles.length) {
+        for (const t of m.tiles) {
+          if (t === tile) used++;
+        }
+      } else if (m.tile === tile) {
+        used += m.type === 'peng' ? 3 : 4;
       }
+    }
+  }
+  for (const sj of game.shangjinTiles || []) {
+    for (const t of sj || []) {
+      if (t === tile) used++;
     }
   }
   return Math.max(0, 4 - used);

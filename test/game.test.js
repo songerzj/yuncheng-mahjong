@@ -1115,8 +1115,34 @@ test('暗杠进行中不再输出算分日志：动作日志脱敏，他人看�
   const leaked = othersView.some((e) => e.text && /b7/.test(e.text) && /暗杠/.test(e.text));
   assert.equal(leaked, false, '其他玩家视角的暗杠日志不含牌面 b7');
 
-  await sleep(300);
-  cleanupServer(srv);
+  // 他人视角（seat=1）的 _buildGameView 不得在 melds / gangLogs / tingHints 中泄露暗杠真牌 b7
+  try {
+    g.discards = [[], [], [], []];
+    g.turn = 1;
+    g.stage = 'draw';
+    g.drawnTile = 't9';
+    // seat=1 手牌（物理合法：不含 b7，牌河也无 b7）：打出 t9 后嵌张听 b7（7 点 ≥6 可报听）；
+    // 若透视 seat=0 暗杠的 4 张 b7 则提示 0 张，公平视角应提示完整 4 张
+    g.hands[1] = ['w1', 'w2', 'w3', 'w4', 'w5', 'w6', 't1', 't2', 't3', 'b6', 'b8', 'e', 'e', 't9'];
+    g.tingHintsCache = new Map();
+    const selfGameView = srv._buildGameView(room, 0);
+    assert.equal(selfGameView.players[0].melds[0].tile, 'b7', '本人视角可见自己的暗杠牌面');
+    assert.equal(selfGameView.gangLogs[0].tile, 'b7', '本人视角可见自己的暗杠明细');
+
+    const oppGameView = srv._buildGameView(room, 1);
+    assert.equal(oppGameView.players[0].melds[0].tile, null, '他人视角暗杠 tile 必须脱敏为 null');
+    assert.deepEqual(
+      oppGameView.players[0].melds[0].tiles,
+      ['back', 'back', 'back', 'back'],
+      '他人视角暗杠 tiles 必须脱敏为 4 张 back'
+    );
+    assert.equal(oppGameView.gangLogs[0].tile, undefined, '未结算时他人暗杠 gangLogs 不得泄露 tile');
+    assert.equal(oppGameView.gangLogs[0].perSeat, undefined, '未结算时他人暗杠 gangLogs 不得泄露分数反推点数');
+    assert.equal(oppGameView.tingHints.t9, 4, '真人听牌张数提示不得扣减他人暗杠（应为完整 4 张而非 0 张）');
+  } finally {
+    await sleep(300);
+    cleanupServer(srv);
+  }
 });
 
 test('补杠不触及弃牌区：g.discards[discarder] 原样保留', async () => {

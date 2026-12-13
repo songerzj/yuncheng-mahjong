@@ -360,6 +360,23 @@ test('播报：碰/杠/暗杠/补杠/吃报动作词，胡按类型报词', asyn
   ] })));
   await flush();
   assert.deepEqual(env.ttsTexts.map((r) => r.text), ['碰', '杠', '暗杠', '补杠', '吃']);
+
+  // 他人连续两次脱敏暗杠（tile 为 null、tiles 全 back）也应逐次触发「暗杠」音频播放（命中内存缓存复用同一音频 URL）
+  const playsBeforeMasked = env.plays.length;
+  const angangUrl = env.plays[2]; // 前面第 3 次播报即为「暗杠」缓存 URL
+  broadcast(env, gameStateMsg(makePlayers({}, { 1: [
+    { type: 'angang', tile: null, tiles: ['back', 'back', 'back', 'back'] },
+  ] })));
+  await flush();
+  assert.equal(env.plays.length, playsBeforeMasked + 1);
+  assert.equal(env.plays[env.plays.length - 1], angangUrl);
+  broadcast(env, gameStateMsg(makePlayers({}, { 1: [
+    { type: 'angang', tile: null, tiles: ['back', 'back', 'back', 'back'] },
+    { type: 'angang', tile: null, tiles: ['back', 'back', 'back', 'back'] },
+  ] })));
+  await flush();
+  assert.equal(env.plays.length, playsBeforeMasked + 2, '同一对手第 2 次脱敏暗杠仍应触发播报');
+  assert.equal(env.plays[env.plays.length - 1], angangUrl);
 });
 
 test('播报：胡按类型报词（点炮/自摸/抢杠）', async () => {

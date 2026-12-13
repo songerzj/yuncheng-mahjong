@@ -59,8 +59,7 @@ function decideDrawAction(game, room, seat) {
         const live6 = ting.filter((x) => rules.tilePoints(x) >= 6); // 能点炮/自摸
         if (!live6.length) continue; // 报听硬条件：听口须含 ≥6 点牌
         const live3 = ting.filter((x) => rules.tilePoints(x) >= 3); // 能胡到（含自摸）
-        const remain = (x) =>
-          hardMode ? hard.fairRemainingCount(game, seat, x) : rules.remainingCount(game, seat, x);
+        const remain = (x) => hard.fairRemainingCount(game, seat, x);
         const outs = live3.reduce((a, x) => a + remain(x), 0);
         if (outs === 0) continue; // ① 排除死听口：一张都胡不到
         const ev = live3.reduce((a, x) => {

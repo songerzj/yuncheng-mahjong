@@ -2979,7 +2979,13 @@ class GameServer {
         roundScore: pl.roundScore,
         hand: isSelf ? rules.sortTiles(g.hands[s]) : null,
         handCount: g.hands[s].length,
-        melds: g.melds[s],
+        melds: isSelf
+          ? g.melds[s]
+          : g.melds[s].map((m) =>
+              m && m.type === 'angang'
+                ? { type: 'angang', tile: null, tiles: ['back', 'back', 'back', 'back'] }
+                : m
+            ),
         discards: g.discards[s],
         isDealer: s === g.dealer,
         ting: g.tingSeats.includes(s),
@@ -2998,9 +3004,15 @@ class GameServer {
       newTile: (g.newTiles && g.newTiles[viewerSeat]) || null,
       yourSeat: viewerSeat,
       isDrawTurn,
-      // 报听扣牌上架暗牌脱敏（所有人只见背面，不含牌面）与杠分明细全公开
+      // 报听扣牌上架暗牌脱敏（所有人只见背面，不含牌面）；未结算时他人暗杠明细脱敏防泄露牌面与点数
       kouTiles: g.kouTiles.map((t) => (t ? 'back' : null)),
-      gangLogs: g.gangLogs.slice(),
+      gangLogs: g.winners
+        ? g.gangLogs.slice()
+        : g.gangLogs.map((lg) =>
+            lg && lg.type === 'angang' && lg.seat !== viewerSeat
+              ? { seat: lg.seat, type: 'angang', kou: lg.kou }
+              : lg
+          ),
       players,
       pending: g.pending
         ? {
@@ -3049,15 +3061,20 @@ class GameServer {
         g.tingCacheStats.miss++;
         const hints = {};
         const hand = g.hands[viewerSeat];
-        // 统计已见牌：自己手牌 + 各家弃牌(牌背不统计) + 明牌区(碰/杠) + 报听扣牌(自己视角可知)
+        // 统计已见牌：自己手牌 + 各家弃牌(牌背不统计) + 公开明牌区(跳过他人暗杠) + 报听扣牌(自己视角可知)
         const seen = new Map();
         const addSeen = (t) => {
-          if (t && t !== 'back') seen.set(t, (seen.get(t) || 0) + 1);
+          if (typeof t === 'string' && t && t !== 'back') seen.set(t, (seen.get(t) || 0) + 1);
         };
         for (const t of hand) addSeen(t);
         for (const d of g.discards) for (const t of d) addSeen(t);
-        for (const m of g.melds) for (const meld of m) for (const t of meld.tiles) addSeen(t);
-        if (g.kouTiles[viewerSeat]) addSeen(g.kouTiles[viewerSeat]);
+        for (let s = 0; s < g.melds.length; s++) {
+          for (const meld of g.melds[s]) {
+            if (!meld || (s !== viewerSeat && meld.type === 'angang')) continue;
+            for (const t of meld.tiles || []) addSeen(t);
+          }
+        }
+        if (typeof g.kouTiles[viewerSeat] === 'string') addSeen(g.kouTiles[viewerSeat]);
         for (const t of [...new Set(hand)]) {
           const rest = hand.slice();
           rest.splice(rest.indexOf(t), 1);
@@ -3082,8 +3099,13 @@ class GameServer {
     parts.push('m:' + g.melds[seat].map((mm) => mm.type + mm.tile + mm.tiles.join('')).join(';'));
     const seen = [];
     for (const d of g.discards) seen.push(d.join(''));
-    for (const ms of g.melds) for (const mm of ms) seen.push(mm.tiles.join(''));
-    if (g.kouTiles[seat]) seen.push(g.kouTiles[seat]);
+    for (let s = 0; s < g.melds.length; s++) {
+      for (const mm of g.melds[s]) {
+        if (!mm || (s !== seat && mm.type === 'angang')) continue;
+        seen.push((mm.tiles || []).join(''));
+      }
+    }
+    if (typeof g.kouTiles[seat] === 'string' && g.kouTiles[seat]) seen.push(g.kouTiles[seat]);
     parts.push('s:' + seen.join(';'));
     return parts.join('|');
   }

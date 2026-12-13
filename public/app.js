@@ -2939,8 +2939,9 @@
     voiceState.hadWinners = false;
   }
 
-  function meldSig(m) {
-    return (m.type || '') + ':' + (m.tile || '') + ':' + ((m.tiles || []).join(''));
+  function meldSig(m, idx) {
+    const tileKey = m.tile && m.tile !== 'back' ? m.tile : '#' + idx;
+    return (m.type || '') + ':' + tileKey + ':' + ((m.tiles || []).join(''));
   }
 
   // 基于每次 game_state 广播做增量检测：出牌、碰/杠/吃、胡
